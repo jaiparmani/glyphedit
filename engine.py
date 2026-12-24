@@ -9,6 +9,7 @@ from pypdf.generic import ArrayObject, ByteStringObject, ContentStream, FloatObj
 
 
 LABEL = "Edited with GlyphEdit: text in this image was replaced."
+COPY_LABEL = "Editable copy made from an image with GlyphEdit. Not the original document."
 GAP = -160  # Thousandths of the font size. Wider gaps read as spaces.
 MAX_PAGE = 14400  # Largest page side in points that PDF viewers commonly support.
 
@@ -164,7 +165,7 @@ def index(data, page):
                 continue
             units = split(parts, run, step)
             value = "".join(u[0] for u in units)
-            if value == LABEL or not value.strip() or not value.isprintable() or any(
+            if value in (LABEL, COPY_LABEL) or not value.strip() or not value.isprintable() or any(
                 c[7] != 0 or c[8] != run[0][8] or 0 not in c[8] or not c[9] or c[1] <= 0
                 for c in run):
                 continue

@@ -1,6 +1,6 @@
 const $ = id => document.getElementById(id)
 const form = document.querySelector('form')
-let file, page = 0, pages = 0, selected, busy = false, zoom = 0
+let file, realText = [], page = 0, pages = 0, selected, busy = false, zoom = 0
 let past = [], future = []
 // Recognized words belong to one version of a file, so undo restores them too.
 const words = new WeakMap()
@@ -139,11 +139,13 @@ async function show(data, n, reset = false) {
   }
   selected = null
   form.hidden = true
+  realText = info.spans
+  $('copy').hidden = !info.images
   $('recognize').hidden = !info.images || Boolean(found)
   $('title').textContent = spans.length ? 'Select text' : info.images ? 'Text in image' : 'View only'
   $('hint').textContent = spans.length ? spans.length + ' text regions detected. Click text to edit it.'
     : found ? 'No words recognized in this image.'
-    : info.images ? 'This page is an image. Find its text to edit it.' : info.note
+    : info.images ? 'This page is an image. Make a clean copy with editable text, or find words to replace in the image.' : info.note
   $('count').textContent = (n+1) + ' / ' + pages
   resize()
   if (reset) $('canvas').scrollTo(0,0)
@@ -176,9 +178,9 @@ async function recognize() {
   const info = await engine.request(file, page)
   const sx = info.width / canvas.width, sy = info.height / canvas.height
   const inside = (box, x, y) => x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3]
-  const found = (data.blocks || []).flatMap(b => b.paragraphs).flatMap(p => p.lines).flatMap(l => l.words)
+  const found = (data.blocks || []).flatMap(b => b.paragraphs).flatMap(p => p.lines).flatMap((l, line) => l.words.map(w => ({...w, line})))
     .filter(w => w.confidence >= 40 && /[\p{L}\p{N}]/u.test(w.text))
-    .map(w => ({image:true, text:w.text, box:[w.bbox.x0*sx, w.bbox.y0*sy, w.bbox.x1*sx, w.bbox.y1*sy]}))
+    .map(w => ({image:true, line:w.line, text:w.text, box:[w.bbox.x0*sx, w.bbox.y0*sy, w.bbox.x1*sx, w.bbox.y1*sy]}))
     // Real text, and the edit label at the foot of the page, are not image words.
     .filter(w => { const x = (w.box[0]+w.box[2])/2, y = (w.box[1]+w.box[3])/2
       return y < info.height * .985 && !info.spans.some(s => inside(s.box, x, y)) })
@@ -186,6 +188,20 @@ async function recognize() {
   await show(file, page)
 }
 $('recognize').onclick = () => task(recognize)
+$('copy').onclick = () => task(async () => {
+  if (!words.get(file)?.[page]) await recognize()
+  const found = words.get(file)[page].map(({text, box, line}) => ({text, box, line}))
+  const typed = realText.map((s, i) => ({text:s.text, box:s.box, line:'typed' + i}))
+  const prior = {file,page}
+  const known = words.get(file)
+  const made = await engine.request(file, page, {scan:JSON.stringify({words:found.concat(typed)})})
+  words.set(made, {...known, [page]:undefined})
+  await show(made, page)
+  past.push(prior)
+  if (past.length > 10) past.shift()
+  future = []
+  status('Editable copy ready. Check it against the image: recognition can misread text.')
+})
 function load(getFile, name) {
   if (past.length && !confirm('Close this document and discard its edit history?')) return
   task(async () => {

@@ -1,10 +1,12 @@
 """Operations shared by the local server and the browser build."""
 import base64
+import json
 from io import BytesIO
 
 import pymupdf as pdf
 
 from engine import change, index, open_pdf, render, require
+from rebuild import rebuild
 from scan import change_image, image_to_pdf
 
 LIMIT = 20 * 1024 * 1024
@@ -43,7 +45,9 @@ def convert(data):
 
 
 def edit_image(data, number, request):
-    result = change_image(data, number, request)
+    words = json.loads(request).get("words")
+    result = (change_image(data, number, request) if words is None
+              else rebuild(data, number, words))
     require(len(result) <= LIMIT, "Result exceeds 20 MB.")
     return result
 

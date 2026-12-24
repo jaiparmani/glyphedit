@@ -10,7 +10,7 @@ from pypdf import PdfReader
 
 from app import app, sample
 from engine import change, index, open_pdf
-from engine import LABEL
+from engine import COPY_LABEL, LABEL
 from service import convert, edit_image, view
 
 
@@ -172,6 +172,26 @@ class EditorTests(unittest.TestCase):
                             (dict(value="ह"), "Latin"), (dict(box=[10, 300, 90, 320]), "background")]:
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, reason):
                 edit_image(data, 0, request(**bad))
+
+    def test_editable_copy(self):
+        picture = BytesIO()
+        Image.new("RGB", (600, 800), "beige").save(picture, "PNG")
+        data = convert(picture.getvalue())
+        words = [dict(text=t, box=b, line=n) for t, b, n in [
+            ("Garden", [50, 50, 130, 72], 0), ("Notice", [136, 51, 210, 73], 0),
+            ("Meeting:", [50, 100, 110, 115], 1), ("Tuesday", [114, 101, 170, 116], 1),
+            ("Noon", [400, 103, 440, 115], 1), ("Bring", [50, 140, 85, 155], 2)]]
+        made = edit_image(data, 0, json.dumps(dict(words=words)))
+        found = regions(made)
+        self.assertEqual([s["text"] for s in found],
+                         ["Garden Notice", "Meeting: Tuesday", "Noon", "Bring"])
+        self.assertEqual(found[1]["size"], found[2]["size"])
+        self.assertIn(COPY_LABEL, open_pdf(made, 0)[1].get_text())
+        self.assertFalse(view(made, 0)["images"])
+        edited = change(made, 0, found[1]["id"], "Meeting: Friday")
+        self.assertEqual(regions(edited)[1]["text"], "Meeting: Friday")
+        with self.assertRaisesRegex(ValueError, "No text"):
+            edit_image(data, 0, json.dumps(dict(words=[])))
 
     def test_open_images(self):
         def encode(image, kind, **options):
