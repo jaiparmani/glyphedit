@@ -10,7 +10,11 @@ cp engine.py service.py _site/engine/
     --dest _site/engine "$(grep '^pypdf==' requirements.txt)"
 wheel=$(cd _site/engine && ls pypdf-*.whl)
 printf '{"pypdf":"%s"}\n' "$wheel" > _site/engine/manifest.json
-sed 's/name="engine" content="server"/name="engine" content="browser"/' web/index.html > _site/index.html
+# Versioned addresses stop browsers mixing cached files from different builds.
+version=$(cat web/* engine.py service.py _site/engine/manifest.json | git hash-object --stdin | cut -c1-12)
+sed -e "s/name=\"engine\" content=\"server\"/name=\"engine\" content=\"browser\" data-version=\"$version\"/" \
+    -e "s/\"style.css\"/\"style.css?v=$version\"/" \
+    -e "s/\"editor.js\"/\"editor.js?v=$version\"/" web/index.html > _site/index.html
 grep -q 'name="engine" content="browser"' _site/index.html
 touch _site/.nojekyll
 echo "Built _site/"
