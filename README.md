@@ -2,9 +2,11 @@
 
 A local PDF editor for small, single-line corrections. Click a text region, type a replacement in the inspector, then **Apply & verify**. The editor reuses the existing PDF font resource and writes a new PDF. The original stays on disk.
 
+Try it in the browser: [jaiparmani.github.io/glyphedit](https://jaiparmani.github.io/glyphedit/). To update that site, run `sh build_site.sh` and push the contents of `_site/` to the `gh-pages` branch.
+
 ## Run on macOS or Linux
 
-Use Python 3.11 or newer (3.12 recommended) and Git with access to this private repository. `run.sh` finds a suitable Python, including Homebrew installs that are not on your `PATH`.
+Use Python 3.11 or newer (3.12 recommended) and Git. `run.sh` finds a suitable Python, including Homebrew installs that are not on your `PATH`.
 
 ```sh
 git clone https://github.com/jaiparmani/glyphedit.git
