@@ -91,7 +91,7 @@ function select(span, button) {
   button.classList.add('selected')
   selected = span
   $('title').textContent = 'Edit text'
-  $('hint').textContent = 'Page ' + (page + 1) + ' · Original font'
+  $('hint').textContent = 'Page ' + (page + 1) + (span.image ? ' · Similar font' : ' · Original font')
   $('font').textContent = span.image ? 'Text in image' : span.font + ' · ' + span.size + ' pt'
   $('style').hidden = !span.image
   $('method').textContent = span.image
@@ -240,3 +240,16 @@ $('export').onclick = () => {
   setTimeout(() => URL.revokeObjectURL(link.href), 30000)
   status('Exported the current PDF with applied edits.')
 }
+// An open tab or cached page would otherwise keep running an old engine.
+async function refresh() {
+  if (!settings.version || file || busy) return
+  try {
+    const response = await fetch(location.pathname, {cache:'no-store'})
+    const latest = (await response.text()).match(/data-version="(\w+)"/)?.[1]
+    const address = '?v=' + latest
+    if (latest && latest !== settings.version && location.search !== address && !file && !busy)
+      location.replace(location.pathname + address)
+  } catch { /* Offline: keep the current version. */ }
+}
+window.addEventListener('focus', refresh)
+refresh()
