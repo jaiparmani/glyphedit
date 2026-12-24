@@ -52,13 +52,17 @@ def view(data, number):
     doc, page = open_pdf(data, number)
     image = BytesIO()
     render(page).save(image, "PNG")
+    width, height, turn = page.rect.width, page.rect.height, page.rotation
+    matrix = page.rotation_matrix
+    page.set_rotation(0)
     try:
-        spans = index(data, page)[1]
+        spans = [dict(id=s["id"], text=s["text"], font=s["font"], size=s["size"],
+                      box=list(pdf.Rect(s["box"]) * matrix)) for s in index(data, page)[1]]
         note = "" if spans else "No editable text found. Scans need OCR."
     except ValueError as exc:
         spans, note = [], str(exc)
     except Exception:
         spans, note = [], "This page uses an unsupported PDF structure."
-    return dict(pages=len(doc), width=page.rect.width, height=page.rect.height,
+    return dict(pages=len(doc), width=width, height=height,
                 image=base64.b64encode(image.getvalue()).decode(), spans=spans, note=note,
-                images=bool(page.get_images()) and not page.rotation)
+                images=bool(page.get_images()) and not turn)

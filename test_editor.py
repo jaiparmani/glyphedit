@@ -79,8 +79,55 @@ class EditorTests(unittest.TestCase):
         doc.update_stream(p.get_contents()[0],
                           b"BT /helv 12 Tf 40 400 Td (One) Tj (Two) Tj ET")
         data = doc.tobytes()
-        with self.assertRaisesRegex(ValueError, "move other text"):
+        with self.assertRaisesRegex(ValueError, "overlap"):
             change(data, 0, regions(data)[0]["id"], "Longer")
+        # Text that follows on the same line keeps its place.
+        edited = change(data, 0, regions(data)[0]["id"], "Ox")
+        self.assertEqual([s["text"] for s in regions(edited)], ["Ox", "Two"])
+        for old, new in zip(regions(data)[1]["box"], regions(edited)[1]["box"]):
+            self.assertAlmostEqual(old, new, places=1)
+
+    def write(self, content, rotation=0):
+        doc = pdf.open()
+        page = doc.new_page()
+        page.insert_text((40, 80), "x")
+        doc.update_stream(page.get_contents()[0], content)
+        page.set_rotation(rotation)
+        return doc.tobytes()
+
+    def test_custom_spacing(self):
+        data = self.write(b"BT /helv 12 Tf 40 700 Td [(In) 40 (voice) -300 (AV) 80 (AIL)] TJ "
+                          b"0 -20 Td (Next line) Tj ET")
+        self.assertEqual(regions(data)[0]["text"], "Invoice AVAIL")
+        edited = change(data, 0, regions(data)[0]["id"], "Invoice AVID now")
+        self.assertEqual([s["text"] for s in regions(edited)], ["Invoice AVID now", "Next line"])
+        kept = PdfReader(BytesIO(edited)).pages[0].get_contents().get_data()
+        self.assertIn(b"40", kept)
+        doc, page = open_pdf(data, 0)
+        before = index(data, page)[3]
+        doc, page = open_pdf(edited, 0)
+        self.assertEqual([c[2] for c in before[:9]], [c[2] for c in index(edited, page)[3][:9]])
+
+    def test_line_operators(self):
+        data = self.write(b"BT /helv 12 Tf 14 TL 40 700 Td (One) Tj (Two) ' 1 0 (Three) \" ET")
+        for number, value in [(1, "Duo"), (2, "Trio")]:
+            edited = change(data, 0, regions(data)[number]["id"], value)
+            self.assertEqual(regions(edited)[number]["text"], value)
+
+    def test_rotation(self):
+        for rotation in (90, 180, 270):
+            for content in (b"BT /helv 12 Tf 100 400 Td (Sideways) Tj ET",
+                            b"BT /helv 12 Tf 0 1 -1 0 300 400 Tm (Sideways) Tj ET"):
+                with self.subTest(rotation=rotation, content=content):
+                    data = self.write(content, rotation)
+                    info = view(data, 0)
+                    span = info["spans"][0]
+                    shown = Image.open(BytesIO(base64.b64decode(info["image"]))).convert("L")
+                    ink = [v / 2 for v in shown.point(lambda p: 255 * (p < 128)).getbbox()]
+                    self.assertTrue((pdf.Rect(span["box"]) + (-1, -1, 1, 1)).contains(ink))
+                    edited = change(data, 0, span["id"], "Upright")
+                    self.assertEqual(view(edited, 0)["spans"][0]["text"], "Upright")
+                    self.assertEqual(open_pdf(edited, 0)[1].rotation, rotation)
 
     def test_large_page(self):
         for width, height in [(2144, 3063), (14400, 9000)]:

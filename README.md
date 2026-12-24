@@ -2,8 +2,6 @@
 
 A local PDF editor for small, single-line corrections. Click a text region, type a replacement in the inspector, then **Apply & verify**. The editor reuses the existing PDF font resource and writes a new PDF. The original stays on disk.
 
-Try it in the browser: [jaiparmani.github.io/glyphedit](https://jaiparmani.github.io/glyphedit/). To update that site, run `sh build_site.sh` and push the contents of `_site/` to the `gh-pages` branch.
-
 ## Run on macOS or Linux
 
 Use Python 3.11 or newer (3.12 recommended) and Git. `run.sh` finds a suitable Python, including Homebrew installs that are not on your `PATH`.
@@ -20,7 +18,7 @@ Open [localhost:8765](http://127.0.0.1:8765) and choose **Try a sample**. Change
 
 - The browser holds the current PDF and ten previous revisions in memory. Refreshing clears the session. Export saves applied changes only.
 - A loopback FastAPI service receives the PDF on each operation. No document database, external fonts, analytics or cloud processing of documents. Keep the server local and use trusted files.
-- PyMuPDF renders a preview and reports painted glyphs. pypdf parses drawing instructions. The engine aligns character codes with glyphs in drawing order, rewrites a single text operation and creates a separate content stream for that page.
+- PyMuPDF renders a preview and reports painted glyphs. pypdf parses drawing instructions. The engine aligns character codes with glyphs in drawing order, rewrites a single text operation and creates a separate content stream for that page. Unchanged characters keep their spacing, and later text on the same line stays in place.
 - Reopening the result checks Unicode, baseline, font, size, color and neighboring glyph positions. An image comparison at up to 144 dpi rejects visible differences outside a padded edit region. This cannot catch every collision with graphics inside that region. Inspect the preview before using the export.
 
 ## Text inside images
@@ -33,9 +31,9 @@ After starting the app once, run `sh build_site.sh` to create `_site/`, which an
 
 ## Current limits
 
-20 MB per PDF, page dimensions up to 14,400 points. Pages over 2,200 points are previewed and compared at reduced resolution. Supports simple horizontal text and a subset of Identity-H fonts. Standard WinAnsi Latin fonts allow printable ASCII. For other fonts, try characters already visible in that font on the page. Fonts without an embedded program can render differently across viewers.
+20 MB per PDF, page dimensions up to 14,400 points. Pages over 2,200 points are previewed and compared at reduced resolution. Supports horizontal and vertical text, custom letter spacing, rotated pages and a subset of Identity-H fonts. Standard WinAnsi Latin fonts allow printable ASCII. For other fonts, try characters already visible in that font on the page. Fonts without an embedded program can render differently across viewers.
 
-Rotated pages, nested forms, explicit kerning arrays and complex scripts may be view-only or have limited editable regions. No automatic font substitution, paragraph reflow or font uploads yet. A line may consist of several selectable regions. Avoid digitally signed PDFs because rewriting invalidates signatures. This tool is unsuitable for secure redaction. Only edit files and fonts you have permission to use.
+Nested forms, unusual encodings and complex scripts may be view-only or have limited editable regions. No automatic font substitution, paragraph reflow or font uploads yet. A line may consist of several selectable regions. Avoid digitally signed PDFs because rewriting invalidates signatures. This tool is unsuitable for secure redaction. Only edit files and fonts you have permission to use.
 
 ## Tests
 
@@ -52,7 +50,7 @@ The test suite generates fixtures in memory. It covers embedded font bytes, sear
 ## Next milestones
 
 1. Build a compatibility corpus with Word, Chrome, LibreOffice and design-tool exports. Track supported text coverage and rejected edits by reason.
-2. Support positioned text arrays and verified additional character mappings.
+2. Support verified additional character mappings.
 3. Add before/after comparison and more recognition languages.
 
 Review PyMuPDF licensing before distribution. No license for this repository has been selected.
