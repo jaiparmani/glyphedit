@@ -27,15 +27,55 @@ async function task(fn) {
     controls()
   }
 }
-async function request(body, n, edit) {
-  const headers = {'X-GlyphEdit':'1'}
-  if (edit) headers['X-Replacement'] = btoa(Array.from(new TextEncoder().encode(edit.value),
-    c => String.fromCharCode(c)).join(''))
-  const response = await fetch('/page/' + n + (edit ? '?target=' + edit.id : ''),
-    {method:'POST', body, headers})
-  if (!response.ok) throw Error(await response.text())
-  return edit ? response.blob() : response.json()
+// The local server and the GitHub Pages build run the same Python engine.
+const server = {
+  async sample() { return (await fetch('/sample')).blob() },
+  async request(body, n, edit) {
+    const headers = {'X-GlyphEdit':'1'}
+    if (edit) headers['X-Replacement'] = btoa(Array.from(new TextEncoder().encode(edit.value),
+      c => String.fromCharCode(c)).join(''))
+    const response = await fetch('/page/' + n + (edit ? '?target=' + edit.id : ''),
+      {method:'POST', body, headers})
+    if (!response.ok) throw Error(await response.text())
+    return edit ? response.blob() : response.json()
+  }
 }
+function browser() {
+  let worker, last = 0
+  const waiting = new Map()
+  function fail(message) {
+    worker?.terminate()
+    worker = null
+    for (const {reject} of waiting.values()) reject(Error(message))
+    waiting.clear()
+  }
+  function call(name, ...args) {
+    if (!worker) {
+      worker = new Worker('worker.js')
+      worker.onmessage = ({data}) => {
+        if (data.progress) return status(data.progress)
+        if (data.fatal) return fail(data.fatal)
+        const {resolve, reject} = waiting.get(data.id)
+        waiting.delete(data.id)
+        data.error ? reject(Error(data.error)) : resolve(data.result)
+      }
+      worker.onerror = () => fail('The PDF engine stopped. Try again.')
+    }
+    return new Promise((resolve, reject) => {
+      waiting.set(++last, {resolve, reject})
+      worker.postMessage({id:last, name, args})
+    })
+  }
+  const blob = bytes => new Blob([bytes], {type:'application/pdf'})
+  return {
+    async sample() { return blob(await call('sample')) },
+    async request(body, n, edit) {
+      const data = await body.arrayBuffer()
+      return edit ? blob(await call('edit', data, n, edit.id, edit.value)) : JSON.parse(await call('view', data, n))
+    }
+  }
+}
+const engine = document.querySelector('meta[name=engine]').content === 'browser' ? browser() : server
 function resize() {
   const available = $('canvas').clientWidth - 56
   $('paper').style.width = (zoom ? zoom * 720 : Math.min(available, 820)) + 'px'
@@ -55,7 +95,7 @@ function select(span, button) {
   status('')
 }
 async function show(data, n, reset = false) {
-  const info = await request(data, n)
+  const info = await engine.request(data, n)
   const image = new Image()
   image.src = 'data:image/png;base64,' + info.image
   await image.decode()
@@ -100,7 +140,7 @@ function load(getFile, name) {
   })
 }
 function openFile(data) { if (data) load(() => data, data.name) }
-$('demo').onclick = () => load(async () => (await fetch('/sample')).blob(), 'Weekend.pdf')
+$('demo').onclick = () => load(() => engine.sample(), 'Weekend.pdf')
 $('choose').onclick = $('open').onclick = () => $('file').click()
 $('file').onchange = e => { openFile(e.target.files[0]); e.target.value = '' }
 window.ondragover = e => e.preventDefault()
@@ -116,7 +156,7 @@ form.onsubmit = e => {
   if (!selected || selected.text === $('value').value) return status('Change the text first.')
   task(async () => {
     const prior = {file,page}
-    const changed = await request(file, page, {id:selected.id, value:$('value').value})
+    const changed = await engine.request(file, page, {id:selected.id, value:$('value').value})
     await show(changed, page)
     past.push(prior)
     if (past.length > 10) past.shift()

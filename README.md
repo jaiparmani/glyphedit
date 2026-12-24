@@ -21,6 +21,10 @@ Open [localhost:8765](http://127.0.0.1:8765) and choose **Try a sample**. Change
 - PyMuPDF renders a preview and reports painted glyphs. pypdf parses drawing instructions. The engine aligns character codes with glyphs in drawing order, rewrites a single text operation and creates a separate content stream for that page.
 - Reopening the result checks Unicode, baseline, font, size, color and neighboring glyph positions. A 144 dpi image comparison rejects visible differences outside a padded edit region. This cannot catch every collision with graphics inside that region. Inspect the preview before using the export.
 
+## Static build for GitHub Pages
+
+After starting the app once, run `sh build_site.sh` to create `_site/`, which any static host can serve. It runs the same `engine.py` in a browser worker through [Pyodide](https://pyodide.org), so PDFs stay on the visitor's computer. The first visit downloads the Python runtime and PDF libraries from the jsDelivr CDN. Pyodide 0.29.0 supplies PyMuPDF 1.26.3 and Pillow 11.3.0, slightly older than the versions in `requirements.txt`.
+
 ## Current limits
 
 20 MB per PDF, page dimensions up to 2,200 points. Supports simple horizontal text and a subset of Identity-H fonts. Standard WinAnsi Latin fonts allow printable ASCII. For other fonts, try characters already visible in that font on the page. Fonts without an embedded program can render differently across viewers.
