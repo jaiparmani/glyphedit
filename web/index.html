@@ -41,12 +41,17 @@
     <small>TEXT INSPECTOR</small>
     <h2 id="title">Select text</h2>
     <p id="hint">Click a line on the page to see its font and edit the text.</p>
+    <button id="recognize" hidden>Find text in image</button>
     <form hidden>
       <div id="font"></div>
       <label for="value">Replacement</label>
       <textarea rows="4" id="value" required maxlength="2000"></textarea>
+      <div id="style" hidden>
+        <label for="family">Font style</label>
+        <select id="family"><option value="sans">Sans</option><option value="serif">Serif</option><option value="mono">Mono</option></select>
+      </div>
       <button class="primary" id="apply">Apply &amp; verify</button>
-      <p>Uses the original PDF font. If a character cannot be verified, the edit is blocked.</p>
+      <p id="method"></p>
     </form>
     <div role="status" id="status"></div>
     <footer>● &nbsp; Local processing<br>Files stay on this computer.</footer>

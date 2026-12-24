@@ -5,6 +5,7 @@ from io import BytesIO
 import pymupdf as pdf
 
 from engine import change, index, open_pdf, render, require
+from scan import change_image
 
 LIMIT = 20 * 1024 * 1024
 
@@ -35,6 +36,12 @@ def edit(data, number, target, value):
     return result
 
 
+def edit_image(data, number, request):
+    result = change_image(data, number, request)
+    require(len(result) <= LIMIT, "Result exceeds 20 MB.")
+    return result
+
+
 def view(data, number):
     doc, page = open_pdf(data, number)
     image = BytesIO()
@@ -47,4 +54,5 @@ def view(data, number):
     except Exception:
         spans, note = [], "This page uses an unsupported PDF structure."
     return dict(pages=len(doc), width=page.rect.width, height=page.rect.height,
-                image=base64.b64encode(image.getvalue()).decode(), spans=spans, note=note)
+                image=base64.b64encode(image.getvalue()).decode(), spans=spans, note=note,
+                images=bool(page.get_images()) and not page.rotation)

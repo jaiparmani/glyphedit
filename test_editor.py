@@ -1,4 +1,5 @@
 import base64
+import json
 import unittest
 from io import BytesIO
 
@@ -9,7 +10,8 @@ from pypdf import PdfReader
 
 from app import app, sample
 from engine import change, index, open_pdf
-from service import view
+from engine import LABEL
+from service import edit_image, view
 
 
 def regions(data, n=0):
@@ -98,6 +100,31 @@ class EditorTests(unittest.TestCase):
         doc.new_page(width=14401, height=500)
         with self.assertRaisesRegex(ValueError, "preview limit"):
             view(doc.tobytes(), 0)
+
+    def test_image_text(self):
+        source = pdf.open()
+        page = source.new_page(width=600, height=800)
+        page.draw_rect(page.rect, color=None, fill=(.96, .95, .9))
+        page.insert_text((60, 100), "Meeting", fontsize=24, color=(.1, .1, .4))
+        page.insert_text((300, 100), "Tuesday", fontsize=24)
+        picture = page.get_pixmap(dpi=150).tobytes("jpeg")
+        doc = pdf.open()
+        doc.new_page(width=600, height=800).insert_image((0, 0, 600, 800), stream=picture)
+        data = doc.tobytes()
+        self.assertTrue(view(data, 0)["images"])
+        box = list(pdf.Rect(61, 82, 147, 105))
+
+        def request(**new):
+            return json.dumps(dict(dict(box=box, text="Meeting", value="Lunch", font="sans"), **new))
+        edited = edit_image(data, 0, request())
+        self.assertIn(LABEL, open_pdf(edited, 0)[1].get_text())
+        self.assertEqual([s["text"] for s in regions(edited)], ["Lunch"])
+        twice = edit_image(edited, 0, request(box=[300, 82, 392, 105], text="Tuesday", value="Friday"))
+        self.assertEqual(open_pdf(twice, 0)[1].get_text().count(LABEL), 1)
+        for bad, reason in [(dict(value="W" * 14), "overlap"), (dict(value="W" * 60), "leave the page"),
+                            (dict(value="ह"), "Latin"), (dict(box=[10, 300, 90, 320]), "background")]:
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, reason):
+                edit_image(data, 0, request(**bad))
 
     def test_api(self):
         with TestClient(app) as client:

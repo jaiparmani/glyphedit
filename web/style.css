@@ -31,7 +31,10 @@ small {font-weight:bold;color:#7064dc;letter-spacing:1.5px}
 h2 {margin:22px 0 0}
 #font {padding:12px;background:#f1f3fa;border-radius:8px;margin:0 0 24px;overflow-wrap:anywhere}
 textarea {display:block;width:100%;resize:vertical;margin:8px 0 14px;line-height:1.5}
-#apply {width:100%}
+#apply,#recognize {width:100%}
+#recognize {margin-bottom:20px}
+select {display:block;width:100%;margin:8px 0 14px;padding:10px;border:1px solid #dfe2ea;border-radius:8px;font:inherit;background:white}
+#regions .word {outline:1px dashed #675beb66}
 #status {color:#087658;overflow-wrap:anywhere;margin-bottom:20px}
 #status.error {color:#ab3029}
 footer {margin-top:auto;padding-top:16px;border-top:1px solid #eee;font-size:12px}

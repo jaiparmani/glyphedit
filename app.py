@@ -20,7 +20,10 @@ async def local(request, call_next):
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+        "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
+        # Text recognition loads its program and language data from jsDelivr.
+        "script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; "
+        "connect-src 'self' data: blob: https://cdn.jsdelivr.net; worker-src 'self' blob:; "
         "object-src 'none'; frame-ancestors 'none'")
     return response
 
@@ -31,11 +34,15 @@ def sample():
 
 
 @app.post("/page/{number}")
-async def process(request: Request, number: int, target: int | None = None):
+async def process(request: Request, number: int, target: int | None = None,
+                  scan: bool = False):
     try:
         require(0 < int(request.headers.get("content-length", 0)) <= LIMIT,
                 "Choose a file under 20 MB.")
         data = await request.body()
+        if scan:
+            value = base64.b64decode(request.headers["x-replacement"]).decode()
+            return Response(service.edit_image(data, number, value), media_type="application/pdf")
         if target is not None:
             value = base64.b64decode(request.headers["x-replacement"]).decode()
             return Response(service.edit(data, number, target, value),
