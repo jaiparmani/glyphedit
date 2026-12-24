@@ -8,7 +8,7 @@ async function start() {
   const runtime = await loadPyodide({indexURL:PYODIDE})
   const manifest = await (await fetch('engine/manifest.json' + location.search)).json()
   await runtime.loadPackage(['pymupdf', 'pillow', new URL('engine/' + manifest.pypdf, location).href])
-  for (const name of ['engine.py', 'service.py']) {
+  for (const name of ['engine.py', 'scan.py', 'service.py']) {
     const response = await fetch('engine/' + name + location.search)
     if (!response.ok) throw Error('Missing ' + name)
     runtime.FS.writeFile(name, await response.text())
@@ -25,6 +25,8 @@ def call(name, *args):
         data = data.to_bytes()
         if name == "edit":
             return "ok", service.edit(data, *rest)
+        if name == "edit_image":
+            return "ok", service.edit_image(data, *rest)
         return "ok", json.dumps(service.view(data, *rest))
     except ValueError as exc:
         return "error", str(exc)

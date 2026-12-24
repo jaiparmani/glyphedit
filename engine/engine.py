@@ -8,6 +8,7 @@ from pypdf import PdfReader
 from pypdf.generic import ByteStringObject
 
 
+LABEL = "Edited with GlyphEdit: text in this image was replaced."
 MAX_PAGE = 14400  # Largest page side in points that PDF viewers commonly support.
 
 
@@ -91,7 +92,7 @@ def index(data, page):
             if not run or op not in (b"Tj", b"TJ"):
                 continue
             value = "".join(chr(c[0]) for c in run)
-            if not value.strip() or not value.isprintable() or any(
+            if value == LABEL or not value.strip() or not value.isprintable() or any(
                 c[7] != 0 or c[8] != (1, 0) or not c[9] or c[1] <= 0 for c in run):
                 continue
             box = bounds(run)

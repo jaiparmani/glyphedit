@@ -2,6 +2,8 @@ const $ = id => document.getElementById(id)
 const form = document.querySelector('form')
 let file, page = 0, pages = 0, selected, busy = false, zoom = 0
 let past = [], future = []
+// Recognized words belong to one version of a file, so undo restores them too.
+const words = new WeakMap()
 
 function status(message, error = false) {
   $('status').textContent = message
@@ -32,9 +34,9 @@ const server = {
   async sample() { return (await fetch('/sample')).blob() },
   async request(body, n, edit) {
     const headers = {'X-GlyphEdit':'1'}
-    if (edit) headers['X-Replacement'] = btoa(Array.from(new TextEncoder().encode(edit.value),
+    if (edit) headers['X-Replacement'] = btoa(Array.from(new TextEncoder().encode(edit.scan || edit.value),
       c => String.fromCharCode(c)).join(''))
-    const response = await fetch('/page/' + n + (edit ? '?target=' + edit.id : ''),
+    const response = await fetch('/page/' + n + (edit ? edit.scan ? '?scan=1' : '?target=' + edit.id : ''),
       {method:'POST', body, headers})
     if (!response.ok) throw Error(await response.text())
     return edit ? response.blob() : response.json()
@@ -71,6 +73,7 @@ function browser() {
     async sample() { return blob(await call('sample')) },
     async request(body, n, edit) {
       const data = await body.arrayBuffer()
+      if (edit?.scan) return blob(await call('edit_image', data, n, edit.scan))
       return edit ? blob(await call('edit', data, n, edit.id, edit.value)) : JSON.parse(await call('view', data, n))
     }
   }
@@ -89,7 +92,11 @@ function select(span, button) {
   selected = span
   $('title').textContent = 'Edit text'
   $('hint').textContent = 'Page ' + (page + 1) + ' · Original font'
-  $('font').textContent = span.font + ' · ' + span.size + ' pt'
+  $('font').textContent = span.image ? 'Text in image' : span.font + ' · ' + span.size + ' pt'
+  $('style').hidden = !span.image
+  $('method').textContent = span.image
+    ? 'Covers the word and draws the new text in a similar font. The page gets a small printed note saying its image text was edited.'
+    : 'Uses the original PDF font. If a character cannot be verified, the edit is blocked.'
   form.hidden = false
   $('value').value = span.text
   $('value').focus()
@@ -109,7 +116,9 @@ async function show(data, n, reset = false) {
   $('welcome').hidden = true
   $('paper').hidden = false
   $('regions').replaceChildren()
-  for (const span of info.spans) {
+  const found = words.get(data)?.[n]
+  const spans = info.spans.concat(found || [])
+  for (const span of spans) {
     const button = document.createElement('button')
     const [x,y,right,bottom] = span.box
     Object.assign(button.style, {
@@ -117,19 +126,60 @@ async function show(data, n, reset = false) {
       width: (right-x) / info.width * 100 + '%', height: (bottom-y) / info.height * 100 + '%'
     })
     button.title = span.text
+    if (span.image) button.className = 'word'
     button.setAttribute('aria-label','Edit ' + span.text)
     button.onclick = () => select(span, button)
     $('regions').append(button)
   }
   selected = null
   form.hidden = true
-  $('title').textContent = info.spans.length ? 'Select text' : 'View only'
-  $('hint').textContent = info.note || info.spans.length + ' text regions detected. Click text to edit it.'
+  $('recognize').hidden = !info.images || Boolean(found)
+  $('title').textContent = spans.length ? 'Select text' : info.images ? 'Text in image' : 'View only'
+  $('hint').textContent = spans.length ? spans.length + ' text regions detected. Click text to edit it.'
+    : found ? 'No words recognized in this image.'
+    : info.images ? 'This page is an image. Find its text to edit it.' : info.note
   $('count').textContent = (n+1) + ' / ' + pages
   resize()
   if (reset) $('canvas').scrollTo(0,0)
   status('')
 }
+let reader
+function recognizer() {
+  const base = 'https://cdn.jsdelivr.net/npm/'
+  reader ??= (async () => {
+    await new Promise((resolve, reject) => {
+      const script = document.createElement('script')
+      script.src = base + 'tesseract.js@7.0.0/dist/tesseract.min.js'
+      script.onload = resolve
+      script.onerror = () => reject(Error('Text recognition could not load. Check your connection.'))
+      document.head.append(script)
+    })
+    return Tesseract.createWorker('eng')
+  })().catch(error => { reader = null; throw error })
+  return reader
+}
+async function recognize() {
+  status('Finding text. The first time takes longer…')
+  const image = $('paper').querySelector('img')
+  const scale = Math.min(1, 3000 / Math.max(image.naturalWidth, image.naturalHeight))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.round(image.naturalWidth * scale)
+  canvas.height = Math.round(image.naturalHeight * scale)
+  canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height)
+  const {data} = await (await recognizer()).recognize(canvas, {}, {blocks:true})
+  const info = await engine.request(file, page)
+  const sx = info.width / canvas.width, sy = info.height / canvas.height
+  const inside = (box, x, y) => x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3]
+  const found = (data.blocks || []).flatMap(b => b.paragraphs).flatMap(p => p.lines).flatMap(l => l.words)
+    .filter(w => w.confidence >= 40 && /[\p{L}\p{N}]/u.test(w.text))
+    .map(w => ({image:true, text:w.text, box:[w.bbox.x0*sx, w.bbox.y0*sy, w.bbox.x1*sx, w.bbox.y1*sy]}))
+    // Real text, and the edit label at the foot of the page, are not image words.
+    .filter(w => { const x = (w.box[0]+w.box[2])/2, y = (w.box[1]+w.box[3])/2
+      return y < info.height * .985 && !info.spans.some(s => inside(s.box, x, y)) })
+  words.set(file, {...words.get(file), [page]:found})
+  await show(file, page)
+}
+$('recognize').onclick = () => task(recognize)
 function load(getFile, name) {
   if (past.length && !confirm('Close this document and discard its edit history?')) return
   task(async () => {
@@ -158,12 +208,17 @@ form.onsubmit = e => {
   if (!selected || selected.text === $('value').value) return status('Change the text first.')
   task(async () => {
     const prior = {file,page}
-    const changed = await engine.request(file, page, {id:selected.id, value:$('value').value})
+    const span = selected, value = $('value').value
+    const changed = await engine.request(file, page, span.image
+      ? {scan:JSON.stringify({box:span.box, text:span.text, value, font:$('family').value})}
+      : {id:span.id, value})
+    const known = words.get(file)
+    if (known) words.set(changed, {...known, ...(known[page] && {[page]:known[page].filter(w => w !== span)})})
     await show(changed, page)
     past.push(prior)
     if (past.length > 10) past.shift()
     future = []
-    status('Applied. Font and surrounding page verified.')
+    status(span.image ? 'Applied in a similar font and labeled. Check the preview.' : 'Applied. Font and surrounding page verified.')
   })
 }
 function restore(from, to) {
