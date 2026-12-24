@@ -1,0 +1,102 @@
+import base64
+import unittest
+from io import BytesIO
+
+import pymupdf as pdf
+from fastapi.testclient import TestClient
+from pypdf import PdfReader
+
+from app import app, sample
+from engine import change, index, open_pdf
+
+
+def regions(data, n=0):
+    doc, page = open_pdf(data, n)
+    return index(data, page)[1]
+
+
+class EditorTests(unittest.TestCase):
+    def test_roundtrip(self):
+        data = sample().body
+        old = regions(data)
+        edited = change(data, 0, old[1]["id"], "Welcome to Goa!")
+        updated = regions(edited)
+        self.assertEqual(updated[1]["font"], old[1]["font"])
+        self.assertEqual(updated[1]["size"], old[1]["size"])
+        text = PdfReader(BytesIO(edited)).pages[0].extract_text()
+        self.assertIn("Welcome to Goa!", text)
+        self.assertNotIn("Hello, Mumbai!", text)
+        self.assertIn(b"Hello, Mumbai!", PdfReader(BytesIO(data)).pages[0].extract_text().encode())
+        again = change(edited, 0, updated[2]["id"], "Evening")
+        self.assertEqual(regions(again)[1]["text"], "Welcome to Goa!")
+
+    def test_embedded(self):
+        doc = pdf.open()
+        page = doc.new_page()
+        page.insert_font(fontname="Embedded", fontbuffer=pdf.Font("helv").buffer)
+        page.insert_text((80, 70), "ABBA", fontname="Embedded")
+        data = doc.tobytes()
+        target = regions(data)[0]["id"]
+        edited = change(data, 0, target, "BAAB")
+        updated, page = open_pdf(edited, 0)
+        self.assertEqual(page.get_text().strip(), "BAAB")
+        self.assertEqual(doc.extract_font(doc[0].get_fonts()[0][0])[3],
+                         updated.extract_font(page.get_fonts()[0][0])[3])
+        with self.assertRaisesRegex(ValueError, "verified font codes"):
+            change(data, 0, target, "CAB")
+
+    def test_shared_stream(self):
+        doc = pdf.open()
+        doc.new_page().insert_text((30, 50), "First")
+        doc.new_page()
+        doc[1].insert_font(fontname="helv")
+        doc[1].set_contents(doc[0].get_contents()[0])
+        data = doc.tobytes()
+        edited = change(data, 1, regions(data, 1)[0]["id"], "Other")
+        self.assertEqual(regions(edited)[0]["text"], "First")
+        self.assertEqual(regions(edited, 1)[0]["text"], "Other")
+
+    def test_overflow_and_overlap(self):
+        doc = pdf.open()
+        p = doc.new_page()
+        p.insert_text((20, 80), "One")
+        p.insert_text((60, 80), "Two")
+        data = doc.tobytes()
+        target = regions(data)[0]["id"]
+        for value, reason in [("W"*100, "leave the page"), ("W"*6, "overlap"),
+                              ("a\nb", "printable"), ("ह", "verified font codes")]:
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, reason):
+                change(data, 0, target, value)
+
+    def test_shifted_neighbor(self):
+        doc = pdf.open()
+        p = doc.new_page()
+        p.insert_text((40, 80), "One")
+        doc.update_stream(p.get_contents()[0],
+                          b"BT /helv 12 Tf 40 400 Td (One) Tj (Two) Tj ET")
+        data = doc.tobytes()
+        with self.assertRaisesRegex(ValueError, "move other text"):
+            change(data, 0, regions(data)[0]["id"], "Longer")
+
+    def test_api(self):
+        with TestClient(app) as client:
+            for path in ("/", "/style.css", "/editor.js"):
+                self.assertEqual(client.get(path).status_code, 200)
+            data = client.get("/sample").content
+            url = "/page/0"
+            self.assertEqual(client.post(url, content=data).status_code, 403)
+            client.headers["X-GlyphEdit"] = "1"
+            self.assertEqual(client.post(url, content=b"junk").status_code, 422)
+            response = client.post(url, content=data).json()
+            self.assertEqual(len(response["spans"]), 8)
+            target = response["spans"][1]["id"]
+            headers = {"X-Replacement": base64.b64encode(b"Hello!").decode()}
+            edited = client.post(f"{url}?target={target}", content=data, headers=headers)
+            self.assertEqual(regions(edited.content)[1]["text"], "Hello!")
+            doc = pdf.open()
+            doc.new_page()
+            self.assertFalse(client.post(url, content=doc.tobytes()).json()["spans"])
+
+
+if __name__ == "__main__":
+    unittest.main()

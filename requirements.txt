@@ -1,0 +1,5 @@
+PyMuPDF==1.26.6
+pypdf==6.21.4
+Pillow==13.0.0
+fastapi==0.141.1
+uvicorn==0.52.1
