@@ -1,0 +1,49 @@
+* {box-sizing:border-box}
+body {margin:0;color:#1b2335;font:14px system-ui;background:white}
+header,nav,strong {display:flex;align-items:center;gap:10px}
+header {padding:14px 4%;border-bottom:1px solid #dce0e9}
+strong {font-size:21px;letter-spacing:-1px}
+i {background:#5044dd;color:white;padding:5px 10px;border-radius:9px;font:italic bold 24px Georgia}
+#name {margin:auto;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:#5e667b}
+button,textarea {border:1px solid #dfe2ea;border-radius:8px;padding:10px 15px;font:inherit;color:inherit;background:white}
+button {cursor:pointer;font-weight:550}
+button:enabled:hover {border-color:#6357ec;color:#5145d9}
+button.primary {background:#5145d9;color:white;border-color:transparent}
+button.primary:hover {color:white;background:#3e30c0}
+button:disabled {opacity:.45;cursor:default}
+main {display:grid;grid-template-columns:minmax(0,1fr) 310px;height:calc(100dvh - 70px)}
+section {display:flex;flex-direction:column;min-height:0}
+nav {padding:10px;justify-content:center;gap:5px;flex-wrap:wrap}
+nav button {padding:6px 11px;border-color:transparent}
+#prev,#minus {margin-left:20px}
+#canvas {overflow:auto;flex:1;background:radial-gradient(#dce0eb 1px, transparent 1px) 0 0/18px 18px,#f2f4f9;padding:28px;display:flex}
+#welcome {margin:auto;text-align:center;padding:30px}
+.sheet {width:98px;margin:auto;padding:36px 0;background:white;box-shadow:0 6px 20px #29325b20;border-radius:8px;transform:rotate(-6deg)}
+em {font:36px Georgia;color:#5145d9;background:#edeaff;border:1px solid #867bff}
+h1 {letter-spacing:-1px;font-size:clamp(24px,3vw,40px);margin:30px 0 0}
+p,footer {line-height:1.6;color:#636c80;margin-bottom:24px}
+#paper {position:relative;margin:0 auto auto;flex:none;box-shadow:0 4px 20px #1d285d24}
+img {width:100%;display:block}
+#regions button {position:absolute;border-radius:2px;padding:0;background:transparent;border:0;cursor:text}
+#regions button:hover,#regions .selected {outline:1px solid #675beb;background:#7060ff20}
+aside {border-left:1px solid #dce0e9;padding:26px;display:flex;flex-direction:column;overflow:auto}
+small {font-weight:bold;color:#7064dc;letter-spacing:1.5px}
+h2 {margin:22px 0 0}
+#font {padding:12px;background:#f1f3fa;border-radius:8px;margin:0 0 24px;overflow-wrap:anywhere}
+textarea {display:block;width:100%;resize:vertical;margin:8px 0 14px;line-height:1.5}
+#apply {width:100%}
+#status {color:#087658;overflow-wrap:anywhere;margin-bottom:20px}
+#status.error {color:#ab3029}
+footer {margin-top:auto;padding-top:16px;border-top:1px solid #eee;font-size:12px}
+@media(max-width:760px){
+ main {display:block;height:auto}
+ section {height:58dvh}
+ #name {display:none}
+ strong {margin-right:auto;font-size:16px}
+ header,nav {gap:2px}
+ button,nav button {padding:8px;font-size:12px}
+ #canvas,aside,#welcome {padding:14px}
+ #prev,#minus {margin-left:0}
+ .sheet,footer {display:none}
+ h2 {margin-top:6px}
+}
