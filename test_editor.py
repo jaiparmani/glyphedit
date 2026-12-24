@@ -11,7 +11,7 @@ from pypdf import PdfReader
 from app import app, sample
 from engine import change, index, open_pdf
 from engine import LABEL
-from service import edit_image, view
+from service import convert, edit_image, view
 
 
 def regions(data, n=0):
@@ -125,6 +125,31 @@ class EditorTests(unittest.TestCase):
                             (dict(value="ह"), "Latin"), (dict(box=[10, 300, 90, 320]), "background")]:
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, reason):
                 edit_image(data, 0, request(**bad))
+
+    def test_open_images(self):
+        def encode(image, kind, **options):
+            out = BytesIO()
+            image.save(out, kind, **options)
+            return out.getvalue()
+        photo = Image.new("RGB", (379, 520), "pink")
+        turned = Image.Exif()
+        turned[274] = 6
+        for data, shape in [(encode(photo, "JPEG"), 379 / 520), (encode(photo, "PNG"), 379 / 520),
+                            (encode(photo, "JPEG", exif=turned), 520 / 379)]:
+            info = view(convert(data), 0)
+            self.assertAlmostEqual(info["width"] / info["height"], shape, places=2)
+            self.assertTrue(info["images"])
+        clear = view(convert(encode(Image.new("RGBA", (300, 300)), "PNG")), 0)
+        shown = Image.open(BytesIO(base64.b64decode(clear["image"])))
+        self.assertEqual(shown.getpixel((100, 100)), (255, 255, 255))
+        noise = encode(Image.effect_noise((400, 400), 90), "JPEG")
+        for bad, reason in [(b"junk", "PDF, JPG or PNG"), (encode(photo, "GIF"), "PDF, JPG or PNG"),
+                            (noise[:len(noise) // 2], "damaged")]:
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                convert(bad)
+        with TestClient(app, headers={"X-GlyphEdit": "1"}) as client:
+            self.assertTrue(client.post("/convert", content=noise).content.startswith(b"%PDF-"))
+            self.assertEqual(client.post("/convert", content=b"junk").status_code, 422)
 
     def test_api(self):
         with TestClient(app) as client:

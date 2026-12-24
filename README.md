@@ -25,7 +25,7 @@ Open [localhost:8765](http://127.0.0.1:8765) and choose **Try a sample**. Change
 
 ## Text inside images
 
-Open a scanned page and choose **Find text in image**, then click a word to replace it. Recognition uses [Tesseract.js](https://github.com/naptha/tesseract.js) in the browser, for printed English. Its program and language data come from the jsDelivr CDN; the page image stays on your computer. The edit covers the word with the background color and draws the new text in a standard sans, serif or mono font, so it is an approximate match. Each edited page gets a small printed note saying its image text was replaced.
+Open a scanned PDF, JPG or PNG and choose **Find text in image**, then click a word to replace it. Recognition uses [Tesseract.js](https://github.com/naptha/tesseract.js) in the browser, for printed English. Its program and language data come from the jsDelivr CDN; the page image stays on your computer. The edit covers the word with the background color and draws the new text in a standard sans, serif or mono font, so it is an approximate match. Images open as a single-page PDF, and exports are always PDF. Each edited page gets a small printed note saying its image text was replaced.
 
 ## Static build for GitHub Pages
 

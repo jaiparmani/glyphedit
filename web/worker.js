@@ -23,6 +23,8 @@ def call(name, *args):
             return "ok", service.sample()
         data, *rest = args
         data = data.to_bytes()
+        if name == "convert":
+            return "ok", service.convert(data)
         if name == "edit":
             return "ok", service.edit(data, *rest)
         if name == "edit_image":
@@ -31,7 +33,7 @@ def call(name, *args):
     except ValueError as exc:
         return "error", str(exc)
     except Exception:
-        return "error", "Unable to read or verify this PDF."
+        return "error", "Unable to read or verify this file."
 call`)
 }
 

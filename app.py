@@ -33,6 +33,18 @@ def sample():
     return Response(service.sample(), media_type="application/pdf")
 
 
+@app.post("/convert")
+async def convert(request: Request):
+    try:
+        require(0 < int(request.headers.get("content-length", 0)) <= LIMIT,
+                "Choose a file under 20 MB.")
+        return Response(service.convert(await request.body()), media_type="application/pdf")
+    except ValueError as exc:
+        return Response(str(exc), status_code=422)
+    except Exception:
+        return Response("Unable to read this image.", status_code=422)
+
+
 @app.post("/page/{number}")
 async def process(request: Request, number: int, target: int | None = None,
                   scan: bool = False):
