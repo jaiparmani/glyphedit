@@ -4,7 +4,7 @@ A local PDF editor for small, single-line corrections. Click a text region, type
 
 ## Run on macOS or Linux
 
-Use Python 3.12 and Git with access to this private repository.
+Use Python 3.11 or newer (3.12 recommended) and Git with access to this private repository. `run.sh` finds a suitable Python, including Homebrew installs that are not on your `PATH`.
 
 ```sh
 git clone https://github.com/jaiparmani/glyphedit.git
