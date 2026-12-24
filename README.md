@@ -1,10 +1,13 @@
 # GlyphEdit
 
-A local PDF editor for small, single-line corrections. Click a text region, type a replacement in the inspector, then **Apply & verify**. The editor reuses the existing PDF font resource and writes a new PDF. The original stays on disk.
+Edit the words in a newspaper clipping, magazine page, poster, photo or PDF, and keep the look of the original print. Everything runs on your computer.
+
+- **Images and scans** (PNG, JPEG, WebP, scanned PDF): text is found with PaddleOCR, the typeface is matched, and your new words are drawn into the original picture at full resolution.
+- **PDFs with real text**: the exact editor rewrites the PDF text itself with its own embedded font.
 
 ## Run on macOS or Linux
 
-Use Python 3.11 or newer (3.12 recommended) and Git. `run.sh` finds a suitable Python, including Homebrew installs that are not on your `PATH`.
+You need Git, Python 3.11 or newer (3.12 recommended) and Node.js 20 or newer.
 
 ```sh
 git clone https://github.com/jaiparmani/glyphedit.git
@@ -12,16 +15,39 @@ cd glyphedit
 sh run.sh
 ```
 
-Open [localhost:8765](http://127.0.0.1:8765) and choose **Try a sample**. Change “Hello, Mumbai!” to “Hello, Pune!” and check the preview. Try undo and redo, then **Export PDF**. Stop the server with Ctrl+C. First launch installs dependencies in a virtual environment.
+Open [localhost:8765](http://127.0.0.1:8765) and choose a sample or your own file. The first start installs dependencies, builds the editor, downloads the PaddleOCR models and measures your fonts, so it takes a few minutes and needs a network. Later starts do not. Stop the server with Ctrl+C. To use another port, run `PORT=8766 sh run.sh`.
 
-## How it works
+## Editing an image
+
+1. Click a word, line or paragraph and type. The preview is the real result, not an approximation.
+2. Check **Closest fonts**. The best five are ranked; you can pick another or search all installed and bundled fonts. Size, colour, spacing, alignment and line height are measured from the print and can be changed.
+3. **Move / resize** and **Perspective** change the box. Undo and redo cover every step and survive a restart.
+4. **Export** as PNG, JPEG or PDF at the original resolution.
+
+Unchanged words keep their original pixels. New words are assembled from the same letters printed elsewhere on the page when they are available, which is how a custom typeface that no font library contains can still match. Other letters use the matched font.
+
+Every export embeds a record of what changed. A small visible "edited" label is on by default and can be turned off per export. Pages that look like identity documents, bank papers or certificates can be viewed but not edited.
+
+### Photos
+
+`tests/test_photos.py` edits simulated camera pictures: a tilted wooden sign, a curved jar with glare, a page under a hard shadow, a noisy night shot and crumpled paper. The right typeface ranks first in all five. The test fonts are among the bundled ones, so expect a close relative instead when your typeface is not installed. Weak spots:
+
+- Rough surfaces such as wood grain can show a slightly smoother patch where the old word was.
+- Very small text, strong motion blur and handwriting are not covered by the tests. Expect poor matches.
+- Lines that bend more than once, for example over deep folds, are treated as a single curve.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design, the HTTP API and how to replace the OCR, font, fill or drawing engine.
+
+## The exact PDF editor
+
+PDFs with real text use this path automatically. The earlier interface is still at `/classic/`, and the rest of this section describes it.
 
 - The browser holds the current PDF and ten previous revisions in memory. Refreshing clears the session. Export saves applied changes only.
 - A loopback FastAPI service receives the PDF on each operation. No document database, external fonts, analytics or cloud processing of documents. Keep the server local and use trusted files.
 - PyMuPDF renders a preview and reports painted glyphs. pypdf parses drawing instructions. The engine aligns character codes with glyphs in drawing order, rewrites a single text operation and creates a separate content stream for that page. Unchanged characters keep their spacing, and later text on the same line stays in place.
 - Reopening the result checks Unicode, baseline, font, size, color and neighboring glyph positions. An image comparison at up to 144 dpi rejects visible differences outside a padded edit region. This cannot catch every collision with graphics inside that region. Inspect the preview before using the export.
 
-## Text inside images
+## Text inside images in the classic editor
 
 **Make editable copy** reads an image and rebuilds the page as a clean document with real text in one font, which you can then edit like any other text. Pictures, table lines, stamps, signatures and handwriting are left out, and the copy says that it is not the original document.
 
@@ -33,26 +59,22 @@ After starting the app once, run `sh build_site.sh` to create `_site/`, which an
 
 ## Current limits
 
-20 MB per PDF, page dimensions up to 14,400 points. Pages over 2,200 points are previewed and compared at reduced resolution. Supports horizontal and vertical text, custom letter spacing, rotated pages and a subset of Identity-H fonts. Standard WinAnsi Latin fonts allow printable ASCII. For other fonts, try characters already visible in that font on the page. Fonts without an embedded program can render differently across viewers.
+The main editor accepts files up to 100 MB, 80 megapixels and 200 pages, and works in 8 bits per channel. The classic editor accepts 20 MB per PDF, page dimensions up to 14,400 points. Pages over 2,200 points are previewed and compared at reduced resolution. Supports horizontal and vertical text, custom letter spacing, rotated pages and a subset of Identity-H fonts. Standard WinAnsi Latin fonts allow printable ASCII. For other fonts, try characters already visible in that font on the page. Fonts without an embedded program can render differently across viewers.
 
-Nested forms, unusual encodings and complex scripts may be view-only or have limited editable regions. No automatic font substitution, paragraph reflow or font uploads yet. A line may consist of several selectable regions. Avoid digitally signed PDFs because rewriting invalidates signatures. This tool is unsuitable for secure redaction. Only edit files and fonts you have permission to use.
+Nested forms, unusual encodings and complex scripts may be view-only or have limited editable regions. The exact path has no automatic font substitution or paragraph reflow. A line may consist of several selectable regions. Avoid digitally signed PDFs because rewriting invalidates signatures. This tool is unsuitable for secure redaction. Only edit files and fonts you have permission to use.
 
 ## Tests
 
 After starting the app once, run from the project directory:
 
 ```sh
-.venv/bin/python -m pip install httpx==0.28.1
-.venv/bin/python -m unittest -v
-node --check web/editor.js
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -m pytest
+(cd frontend && npm test)
 ```
 
-The test suite generates fixtures in memory. It covers embedded font bytes, searchable text, shared page content, missing characters, collisions, shifted text, blank pages and API calls.
+`test_editor.py` covers the exact PDF engine. `tests/` covers measurement against known fonts, documents and export, real PaddleOCR, photos, and visual regressions: each edit is compared with the same page typeset afresh and with a reference image in `tests/golden`. After an intended visual change, review the result and run `pytest tests/test_visual.py --update-golden`.
 
-## Next milestones
+## Licensing
 
-1. Build a compatibility corpus with Word, Chrome, LibreOffice and design-tool exports. Track supported text coverage and rejected edits by reason.
-2. Support verified additional character mappings.
-3. Add before/after comparison and more recognition languages.
-
-Review PyMuPDF licensing before distribution. No license for this repository has been selected.
+Bundled fonts are under the SIL Open Font License or Apache License; each folder in `fonts/` has its licence. Review PyMuPDF licensing before distribution. No license for this repository has been selected.

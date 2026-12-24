@@ -220,7 +220,7 @@ class EditorTests(unittest.TestCase):
 
     def test_api(self):
         with TestClient(app) as client:
-            for path in ("/", "/style.css", "/editor.js"):
+            for path in ("/", "/classic/", "/classic/style.css", "/classic/editor.js"):
                 self.assertEqual(client.get(path).status_code, 200)
             data = client.get("/sample").content
             url = "/page/0"

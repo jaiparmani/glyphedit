@@ -1,0 +1,129 @@
+# Architecture
+
+GlyphEdit is one local app with two editing paths that share a UI, an undo history and an exporter.
+
+| Page type | Path | What happens |
+|---|---|---|
+| PDF page with real text | **exact** (`engine.py`, already in the repo) | The PDF drawing instructions are rewritten in the original font and verified. |
+| Image, scan, or PDF page without readable text | **image** (`ocr/`) | OCR, font matching, inpainting, then rendering new glyphs into the pixels. |
+
+## Modules
+
+```
+app.py                 FastAPI app: classic routes, /api router, static files
+engine.py service.py   Existing exact-font PDF engine (reused unchanged)
+scan.py rebuild.py     Existing helpers behind the classic UI and static build
+web/                   Classic UI, served at /classic and used by build_site.sh
+ocr/
+  interfaces.py        Protocols: OcrEngine, FontMatcher, Inpainter, TextRenderer
+  registry.py          Name -> engine; selected with GLYPHEDIT_* variables
+  geometry.py          Quads, homographies, vanishing-point fit
+  layout.py            OCR lines -> words, lines, paragraphs
+  typography.py        Ink, colour, baseline, spacing, blur and grain measurement
+  catalog.py           Installed + bundled fonts, disk-cached metrics
+  engines/             paddle.py, fontmatch.py, inpaint.py, render.py
+  documents.py         Import, storage, snapshots, undo/redo, compositing
+  export.py            PNG, JPEG, PDF and provenance metadata
+  sensitive.py         Declines identity, banking and similar documents
+  api.py               /api routes
+frontend/              React + TypeScript + Konva editor (Vite)
+fonts/                 Bundled open-source fonts with their licences
+tests/                 Fixtures, unit, API and visual regression tests
+```
+
+## Image path
+
+1. **Import.** The decoded original is stored once, losslessly, and never modified. A PDF page that is a single full-page image uses that image at its native resolution; other pages render at 300 dpi.
+2. **Detect.** PaddleOCR returns line quads, text and confidence. Word boxes come from ink gaps in the rectified line. Lines are grouped into paragraphs by angle, size, gap and overlap.
+3. **Perspective.** If the line directions on a page converge measurably better than they run parallel, each quad is rebuilt towards the shared vanishing point.
+4. **Typography, on demand.** The region is rectified. Every catalogue font is ranked by the word widths it predicts, then the best are drawn and compared with the scan word by word. The top five distinct families are returned with size, baseline and spacing solved for each.
+5. **Reconstruct.** Only ink pixels are masked. A smooth background is filled in and texture is copied from nearby clean pixels.
+6. **Render.** Text is drawn at 4x in rectified space, blurred and grained to match the scan, then warped through the quad's homography.
+
+### Photographs
+
+- **Light.** When the paper brightness varies, it is estimated three ways (local median, and painting over dark or light strokes, which keeps hard shadow edges) and the one that separates ink from paper best is divided out before measuring. New ink takes on the light of the paper around it only if the printed ink does.
+- **Curves.** A line on a jar or a bowed page gets one `sag` value: the depth of a parabola in its rectified space. Measuring, erasing and drawing all follow it.
+- **Tilt.** Words cut out of a tilted page are resampled to the line's own scale before they are reused, because the near end covers more pixels than the far end.
+- **Sharpness.** Blur is measured by averaging ink coverage at each distance from the letter outline, so sensor noise and paper texture cancel out. It is capped by the stroke width.
+
+### Looking like the same typeface
+
+Many publications use custom typefaces that no catalogue contains. With `reuse` on:
+
+- Words that did not change keep their original pixels. If they must move, the printed word itself is moved.
+- A changed word is assembled from letters of the same style already printed on the page when all of its letters are available.
+- Only the remaining words are drawn with the matched font.
+
+Everything is recomputed from the untouched original plus the current edits, so repeated edits never degrade the image and pixels away from an edit stay identical.
+
+## State
+
+```
+Document { original pages, base.pdf revisions, history: [Snapshot], cursor }
+Snapshot { label, time, revision, edits: { region_id: Edit } }
+```
+
+An exact edit adds a PDF revision. An image edit changes `edits`. Undo and redo only move `cursor`; both are saved to disk.
+
+## Privacy and provenance
+
+- The server listens on 127.0.0.1, checks the Host header and requires `X-GlyphEdit: 1` on writes. The editor page may load only its own files.
+- Setup downloads packages and OCR models. After that nothing needs a network.
+- Exports embed the source hash, engines and every before/after text change. A small visible label is on by default, as in the classic image edit, and can be turned off per export.
+
+## HTTP API
+
+All writes need the header `X-GlyphEdit: 1`. Errors are `{"detail": "message"}`. A `quad` is `[[x,y] x4]`, in page pixels, ordered top-left, top-right, bottom-right, bottom-left **in reading direction** (rotated text has a rotated quad).
+
+```ts
+type Quad = [number, number][]
+interface FontInfo { id: string; family: string; style: string; weight: number; italic: boolean; source: 'system' | 'bundled' }
+interface Style {
+  font_id: string; size: number          // px in the quad's rectified space
+  color: string                          // #rrggbb
+  letter_spacing: number; line_height: number   // px
+  baseline: number                       // px from the top of the quad to the first baseline
+  align: 'left' | 'center' | 'right' | 'justify'
+  stretch: number                        // horizontal scale, 1 = natural
+  wrap: boolean                          // wrap at the quad width
+  fit: 'none' | 'shrink'                 // shrink to stay inside the quad
+  texture: boolean                       // match scan blur and grain
+  reuse: boolean                         // reuse the page's own printed words and letters where possible
+}
+interface Region {
+  id: string; level: 'word' | 'line' | 'paragraph'; text: string; quad: Quad
+  angle: number; confidence: number      // 0..1
+  parent: string | null; children: string[]
+  align: string; mode: 'image' | 'exact'
+}
+interface Edit { region_id: string; page: number; original_text: string; text: string; quad: Quad; style: Style }
+interface Page { index: number; width: number; height: number; mode: 'image' | 'exact'; version: string }
+interface Doc {
+  id: string; name: string; kind: 'image' | 'pdf'; pages: Page[]; edits: Edit[]
+  history: { label: string; time: string; page: number }[]; cursor: number   // history[0] is "Opened"
+  can_undo: boolean; can_redo: boolean; blocked: string | null               // reason editing is declined
+}
+```
+
+| Route | Result |
+|---|---|
+| `GET /api/health` | `{ok, engines: {ocr, fonts, inpaint, render}, fonts: number}` |
+| `GET /api/samples` | `[{id, title}]` |
+| `POST /api/samples/{id}` | `Doc` |
+| `GET /api/documents` | `[{id, name, updated, pages}]`, newest first |
+| `POST /api/documents` (multipart `file`) | `Doc` |
+| `GET /api/documents/{id}` / `DELETE` | `Doc` / `{ok}` |
+| `GET /api/documents/{id}/pages/{n}/image?v={version}[&original=1]` | PNG |
+| `POST /api/documents/{id}/pages/{n}/detect[?force=1]` | `{regions: Region[], doc: Doc}`; the first call can take several seconds |
+| `GET /api/documents/{id}/pages/{n}/regions/{rid}/typography` | `{style: Style, matches: [{font: FontInfo, score, style: Style}], measured: {stroke, slant, blur, line_spacing}}`. `matches` has at most five, best first. Image regions only. |
+| `GET /api/fonts` | `FontInfo[]` |
+| `GET /api/fonts/{fid}/file` | TTF/OTF usable with `FontFace` |
+| `POST /api/documents/{id}/pages/{n}/preview` `{region_id, text, quad, style}` | PNG patch to lay over the page. Header `X-Patch-Box: x,y,w,h` in page px, `X-Overflow: 0 or 1`, `X-Reused: 0..1` (share of characters drawn from original print) |
+| `POST /api/documents/{id}/pages/{n}/edits` `{region_id, text, quad?, style?}` | `Doc`. Exact regions take only `text`. 409 if an overlapping region is already edited. Empty text removes the text. |
+| `DELETE /api/documents/{id}/pages/{n}/edits/{rid}` | `Doc` (restores that region) |
+| `POST /api/documents/{id}/undo` / `redo` | `Doc` |
+| `POST /api/documents/{id}/export` `{format: 'png' or 'jpeg' or 'pdf', page, quality, label}` | File. PNG and JPEG export `page`; PDF exports every page. |
+| `GET /api/documents/{id}/provenance` | JSON record |
+
+Region ids on image pages are stable. After an exact edit, call `detect` again for that page because its ids can change.

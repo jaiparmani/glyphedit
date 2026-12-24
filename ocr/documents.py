@@ -1,0 +1,553 @@
+"""Documents on disk: untouched originals, one shared edit history, and compositing."""
+import hashlib
+import json
+import os
+import re
+import shutil
+import threading
+import unicodedata
+import uuid
+from collections import OrderedDict
+from dataclasses import asdict
+from datetime import datetime, timezone
+from io import BytesIO
+
+import cv2
+import numpy as np
+import pymupdf as pdf
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+import service
+
+from . import geometry as geo
+from . import layout, paint, registry, sensitive
+from .catalog import DATA, catalog
+from .interfaces import Style
+
+MAX_BYTES = 100 * 1024 * 1024
+MAX_PIXELS = 80_000_000
+MAX_PAGES = 200
+MAX_HISTORY = 200
+Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+EXACT_DPI = 200
+
+
+class Conflict(ValueError):
+    """The request clashes with an earlier edit."""
+
+
+class Blocked(ValueError):
+    """Editing is declined for this document."""
+
+
+class Missing(ValueError):
+    pass
+
+
+class Cache:
+    """Small thread-safe store that forgets the least recently used items."""
+
+    def __init__(self, size):
+        self.size, self.items, self.lock = size, OrderedDict(), threading.Lock()
+
+    def get(self, key, make):
+        with self.lock:
+            if key in self.items:
+                self.items.move_to_end(key)
+                return self.items[key]
+        value = make()
+        with self.lock:
+            self.items[key] = value
+            while len(self.items) > self.size:
+                self.items.popitem(last=False)
+        return value
+
+    def drop(self, prefix):
+        with self.lock:
+            for key in [k for k in self.items if k[0] == prefix]:
+                del self.items[key]
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def write(path, data):
+    part = path.with_name(path.name + ".part")
+    part.write_bytes(data)
+    os.replace(part, path)
+
+
+def png(image):
+    ok, data = cv2.imencode(".png", cv2.cvtColor(image, cv2.COLOR_RGB2BGR),
+                            [cv2.IMWRITE_PNG_COMPRESSION, 1])
+    if not ok:
+        raise ValueError("Could not encode the image.")
+    return data.tobytes()
+
+
+class Document:
+    def __init__(self, folder, meta):
+        self.folder, self.meta, self.lock = folder, meta, threading.RLock()
+
+    # Creation -------------------------------------------------------------------------------
+
+    @classmethod
+    def create(cls, root, data, name):
+        if not data:
+            raise ValueError("This file is empty.")
+        if len(data) > MAX_BYTES:
+            raise ValueError("Choose a file under 100 MB.")
+        name = re.sub(r"[\x00-\x1f/\\]", "", os.path.basename(name or ""))[:120] or "Untitled"
+        doc_id = uuid.uuid4().hex[:12]
+        folder = root / doc_id
+        folder.mkdir(parents=True)
+        meta = dict(id=doc_id, name=name, created=now(), updated=now(), revisions=0, cursor=0,
+                    sha256=hashlib.sha256(data).hexdigest(), blocked=None, pages=[],
+                    snapshots=[dict(label="Opened", time=now(), page=0, revision=0, edits={})])
+        try:
+            if data[:1024].lstrip().startswith(b"%PDF-"):
+                cls._from_pdf(folder, meta, data)
+            else:
+                cls._from_image(folder, meta, data)
+            doc = cls(folder, meta)
+            doc.save()
+        except Exception:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        return doc
+
+    @staticmethod
+    def _from_image(folder, meta, data):
+        try:
+            image = Image.open(BytesIO(data), formats=("PNG", "JPEG", "WEBP"))
+            if image.width * image.height > MAX_PIXELS:
+                raise ValueError("Choose an image under 80 megapixels.")
+            image.load()
+        except UnidentifiedImageError:
+            raise ValueError("Choose a PNG, JPEG, WebP or PDF file.") from None
+        except Image.DecompressionBombError:
+            raise ValueError("Choose an image under 80 megapixels.") from None
+        except (OSError, SyntaxError):
+            raise ValueError("This image is damaged or incomplete.") from None
+        if min(image.size) < 16:
+            raise ValueError("This image is too small to edit.")
+        dpi = image.info.get("dpi")
+        dpi = round(float(dpi[0]), 2) if dpi and 30 <= float(dpi[0]) <= 2400 else None
+        meta.update(kind="image", format=image.format)
+        icc = image.info.get("icc_profile")
+        if image.format == "JPEG":
+            image = ImageOps.exif_transpose(image)
+        alpha = None
+        if image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info:
+            image = image.convert("RGBA")
+            alpha = image.getchannel("A")
+            alpha = None if alpha.getextrema() == (255, 255) else alpha
+        if image.mode in ("I;16", "I;16B", "I;16L", "I"):
+            image = Image.fromarray((np.asarray(image).astype(np.float64) / 257).round()
+                                    .clip(0, 255).astype(np.uint8))
+        if icc and image.mode not in ("RGB", "RGBA", "P"):
+            icc = None                         # A grey or CMYK profile does not fit RGB pixels
+        if icc:
+            write(folder / "profile.icc", icc)
+        if alpha is not None:
+            alpha.save(folder / "alpha.png")
+        write(folder / "p0.png", png(np.asarray(image.convert("RGB"))))
+        meta["pages"] = [dict(width=image.width, height=image.height, mode="image", dpi=dpi)]
+
+    @staticmethod
+    def _from_pdf(folder, meta, data):
+        try:
+            doc = pdf.open(stream=data, filetype="pdf")
+        except Exception:
+            raise ValueError("This PDF is damaged.") from None
+        if doc.needs_pass:
+            raise ValueError("This PDF has a password. Remove it first.")
+        if not 0 < len(doc) <= MAX_PAGES:
+            raise ValueError(f"Choose a PDF with 1 to {MAX_PAGES} pages.")
+        for page in doc:
+            width, height = page.rect.width, page.rect.height
+            visible = any(s["type"] != 3 and s["opacity"] and s["chars"]
+                          for s in page.get_texttrace())
+            dpi = EXACT_DPI if visible else 300.0
+            images = page.get_image_info()
+            if not visible and len(images) == 1:
+                box = pdf.Rect(images[0]["bbox"]) & page.rect
+                if box.get_area() > .9 * page.rect.get_area():
+                    # A scan: use the picture's own resolution.
+                    across = max(images[0]["width"], images[0]["height"])
+                    dpi = across / max(pdf.Rect(images[0]["bbox"]).width,
+                                       pdf.Rect(images[0]["bbox"]).height) * 72
+            dpi = min(dpi, 72 * (60e6 / (width * height)) ** .5)
+            dpi = max(dpi, 72 * 16 / min(width, height))
+            meta["pages"].append(dict(width=round(width * dpi / 72), height=round(height * dpi / 72),
+                                      mode="exact" if visible else "image", dpi=dpi,
+                                      points=[width, height]))
+        meta.update(kind="pdf", format="PDF")
+        write(folder / "r0.pdf", data)
+
+    def save(self):
+        self.meta["updated"] = now()
+        write(self.folder / "document.json", json.dumps(self.meta).encode())
+
+    # Reading --------------------------------------------------------------------------------
+
+    @property
+    def snapshot(self):
+        return self.meta["snapshots"][self.meta["cursor"]]
+
+    def page(self, n):
+        if not 0 <= n < len(self.meta["pages"]):
+            raise Missing("That page does not exist.")
+        return self.meta["pages"][n]
+
+    def edits(self, n=None):
+        return [e for e in self.snapshot["edits"].values() if n is None or e["page"] == n]
+
+    def version(self, n):
+        state = [self.page(n)["mode"], self.edits(n)]
+        if self.page(n)["mode"] == "exact":
+            state.append(self.snapshot["revision"])
+        return hashlib.sha1(json.dumps(state, sort_keys=True).encode()).hexdigest()[:12]
+
+    def public(self):
+        m = self.meta
+        return dict(
+            id=m["id"], name=m["name"], kind=m["kind"], blocked=m["blocked"],
+            pages=[dict(index=i, width=p["width"], height=p["height"], mode=p["mode"],
+                        version=self.version(i)) for i, p in enumerate(m["pages"])],
+            edits=self.edits(), cursor=m["cursor"],
+            history=[{k: s[k] for k in ("label", "time", "page")} for s in m["snapshots"]],
+            can_undo=m["cursor"] > 0, can_redo=m["cursor"] + 1 < len(m["snapshots"]))
+
+    def pdf_bytes(self, revision=None):
+        revision = self.snapshot["revision"] if revision is None else revision
+        return (self.folder / f"r{revision}.pdf").read_bytes()
+
+    def original(self, n):
+        """The untouched page pixels. Do not write to the result."""
+        return pixel_cache.get((self.meta["id"], "original", n), lambda: self._original(n))
+
+    def _original(self, n):
+        info, path = self.page(n), self.folder / f"p{n}.png"
+        if not path.exists():
+            write(path, png(self._render(n, 0)))
+        image = cv2.cvtColor(cv2.imread(str(path), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+        assert image.shape[:2] == (info["height"], info["width"])
+        image.setflags(write=False)
+        return image
+
+    def _render(self, n, revision):
+        info = self.page(n)
+        page = pdf.open(stream=self.pdf_bytes(revision), filetype="pdf")[n]
+        matrix = pdf.Matrix(info["width"] / page.rect.width, info["height"] / page.rect.height)
+        pix = page.get_pixmap(matrix=matrix, alpha=False, colorspace=pdf.csRGB)
+        image = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, 3)
+        if image.shape[:2] != (info["height"], info["width"]):
+            image = cv2.resize(image, (info["width"], info["height"]), interpolation=cv2.INTER_AREA)
+        return image
+
+    # Detection ------------------------------------------------------------------------------
+
+    def regions(self, n, force=False):
+        with self.lock:
+            info = self.page(n)
+            if info["mode"] == "exact":
+                found = self._exact_regions(n)
+                if found:
+                    return found
+                info["mode"] = "image"         # The PDF structure is unsupported: use the pixels
+                self.save()
+            path = self.folder / f"t{n}.json"
+            if path.exists() and not (force and not self.edits(n)):
+                return json.loads(path.read_text())
+            lines = registry.get("ocr").read(self.original(n))
+            found, _ = layout.build(self.original(n), lines)
+            write(path, json.dumps(found).encode())
+            cache.drop(self.meta["id"])
+            self._guard(found)
+            return found
+
+    def _exact_regions(self, n):
+        view = service.view(self.pdf_bytes(), n)
+        info = self.page(n)
+        sx, sy = info["width"] / view["width"], info["height"] / view["height"]
+        found = []
+        for span in view["spans"]:
+            x0, y0, x1, y1 = span["box"]
+            quad = [[x0*sx, y0*sy], [x1*sx, y0*sy], [x1*sx, y1*sy], [x0*sx, y1*sy]]
+            found.append(dict(id=f"x{span['id']}", level="line", text=span["text"], quad=quad,
+                              angle=0.0, confidence=1.0, parent=None, children=[], align="left",
+                              mode="exact"))
+        self._guard(found)
+        return found
+
+    def _guard(self, regions):
+        reason = sensitive.check([r["text"] for r in regions if r["level"] == "line"])
+        if reason and not self.meta["blocked"]:
+            self.meta["blocked"] = reason
+            self.save()
+
+    def region(self, n, rid):
+        for region in self.regions(n):
+            if region["id"] == rid:
+                return region
+        raise Missing("That text is no longer on the page. Detect text again.")
+
+    # Image editing --------------------------------------------------------------------------
+
+    def _measured(self, n):
+        """Every line of a page measured once: ink mask and sources of printed letters."""
+        def make():
+            image = self.original(n)
+            lines = [r for r in self.regions(n) if r["level"] == "line"]
+            rows = {}
+            for r in lines:
+                quad = np.array(r["quad"])
+                rows[r["id"]] = (paint.rows_of(image, quad, [(r["text"], quad)], r["sag"]), quad,
+                                 r["sag"])
+            mask = paint.page_ink(image.shape, [x for found, *_ in rows.values() for x in found])
+            return rows, mask
+        return cache.get((self.meta["id"], "lines", n), make)
+
+    def prepare(self, n):
+        """Measure the page ahead of the first click."""
+        with self.lock:
+            if self.folder.exists():
+                self._measured(n)
+
+    def model(self, n, rid):
+        def make():
+            regions = {r["id"]: r for r in self.regions(n)}
+            region = regions.get(rid)
+            if region is None:
+                raise Missing("That text is no longer on the page. Detect text again.")
+            members = [regions[c] for c in region["children"]] \
+                if region["level"] == "paragraph" else [region]
+            image = self.original(n)
+            built = paint.analyse(image, region, [(m["text"], np.array(m["quad"])) for m in members])
+            rows, _ = self._measured(n)
+            own = {m["id"] for m in members} | {region["parent"]}
+            built.glyphs = paint.harvest(image, built,
+                                         [v for key, v in rows.items() if key not in own])
+            return built
+        with self.lock:
+            return cache.get((self.meta["id"], "model", n, rid), make)
+
+    def _related(self, n, rid):
+        """Regions that share ink with this one."""
+        regions = {r["id"]: r for r in self.regions(n)}
+        out, up = set(), regions[rid]["parent"]
+        while up:
+            out.add(up)
+            up = regions[up]["parent"]
+        stack = list(regions[rid]["children"])
+        while stack:
+            child = stack.pop()
+            out.add(child)
+            stack += regions[child]["children"]
+        return out
+
+    def _checked(self, n, rid, text, quad, style):
+        """Validate an image edit and fill in defaults."""
+        if self.meta["blocked"]:
+            raise Blocked(self.meta["blocked"])
+        region = self.region(n, rid)
+        clash = self._related(n, rid) & set(self._on_page(n))
+        if clash:
+            raise Conflict("Part of this text is already edited. Restore that edit first.")
+        text = unicodedata.normalize("NFC", text.replace("\r\n", "\n").replace("\r", "\n"))
+        text = "\n".join(re.sub(r"[^\S\n]+", " ", row).strip() for row in text.split("\n"))
+        if len(text) > 5000 or any(not c.isprintable() for c in text if c != "\n"):
+            raise ValueError("Enter up to 5,000 printable characters.")
+        model = self.model(n, rid)
+        quad = geo.as_quad(quad if quad is not None else region["quad"])
+        info = self.page(n)
+        limit = 2 * max(info["width"], info["height"])
+        if np.abs(quad).max() > limit:
+            raise ValueError("The text box is too far off the page.")
+        return region, model, text, quad, Style(**style) if style else model.style
+
+    def _on_page(self, n):
+        return {e["region_id"]: e for e in self.edits(n)}
+
+    def _compose(self, n, skip=None):
+        edits = [e for e in self.edits(n) if e["region_id"] != skip]
+        if not edits:
+            return self.original(n)
+        key = hashlib.sha1(json.dumps(edits, sort_keys=True).encode()).hexdigest()
+
+        def make():
+            image = self.original(n)
+            _, avoid = self._measured(n)
+            out = image.copy()
+            for edit in edits:
+                done = paint.paint(image, self.model(n, edit["region_id"]), edit["text"],
+                                   np.array(edit["quad"]), Style(**edit["style"]), avoid, out)
+                if done:
+                    h, w = done.pixels.shape[:2]
+                    out[done.y:done.y+h, done.x:done.x+w] = done.pixels
+            out.setflags(write=False)
+            return out
+        return pixel_cache.get((self.meta["id"], "page", n, key), make)
+
+    def current(self, n):
+        """The page as edited."""
+        with self.lock:
+            if self.page(n)["mode"] == "exact":
+                revision = self.snapshot["revision"]
+                return pixel_cache.get((self.meta["id"], "exact", n, revision),
+                                       lambda: self._render(n, revision))
+            return self._compose(n)
+
+    def preview(self, n, rid, text, quad, style):
+        with self.lock:
+            if self.page(n)["mode"] == "exact":
+                raise ValueError("Preview is not available for original PDF text.")
+            _, model, text, quad, style = self._checked(n, rid, text, quad, style)
+            _, avoid = self._measured(n)
+            return paint.paint(self.original(n), model, text, quad, style, avoid,
+                               self._compose(n, skip=rid))
+
+    def typography(self, n, rid):
+        with self.lock:
+            if self.page(n)["mode"] == "exact":
+                raise ValueError("This text uses the PDF's own font.")
+            model = self.model(n, rid)
+            _, avoid = self._measured(n)
+            paint.background(self.original(n), model, avoid)   # Makes the first preview instant
+            return dict(style=asdict(model.style), measured=model.measured, matches=[
+                dict(font=m.font.public(), score=round(m.score, 4), style=asdict(m.style))
+                for m in model.matches])
+
+    # History --------------------------------------------------------------------------------
+
+    def _push(self, label, n, edits=None, revision=None):
+        m = self.meta
+        last = self.snapshot
+        del m["snapshots"][m["cursor"] + 1:]
+        m["snapshots"].append(dict(
+            label=label, time=now(), page=n,
+            revision=last["revision"] if revision is None else revision,
+            edits=dict(last["edits"]) if edits is None else edits))
+        if len(m["snapshots"]) > MAX_HISTORY:  # Keep "Opened" as the first entry
+            del m["snapshots"][1]
+        m["cursor"] = len(m["snapshots"]) - 1
+        self.save()
+
+    def edit(self, n, rid, text, quad=None, style=None):
+        with self.lock:
+            if self.meta["blocked"]:
+                raise Blocked(self.meta["blocked"])
+            if self.page(n)["mode"] == "exact":
+                return self._edit_exact(n, rid, text)
+            region, model, text, quad, style = self._checked(n, rid, text, quad, style)
+            _, avoid = self._measured(n)
+            paint.paint(self.original(n), model, text, quad, style, avoid)  # Fail before saving
+            edits = dict(self.snapshot["edits"])
+            edits[f"{n}:{rid}"] = dict(
+                region_id=rid, page=n, original_text=region["text"], text=text,
+                quad=[[round(float(v), 3) for v in p] for p in quad], style=asdict(style),
+                font=catalog.get(style.font_id).public(), time=now())
+            self._push(_label(region["text"], text), n, edits)
+
+    def _edit_exact(self, n, rid, text):
+        if not re.fullmatch(r"x\d+", rid):
+            raise Missing("That text is no longer on the page. Detect text again.")
+        region = self.region(n, rid)
+        data = service.edit(self.pdf_bytes(), n, int(rid[1:]), text)
+        self.meta["revisions"] += 1
+        number = self.meta["revisions"]
+        write(self.folder / f"r{number}.pdf", data)
+        self._push(_label(region["text"], text), n, revision=number)
+        self.snapshot["exact"] = [region["text"], text]
+        self.save()
+
+    def restore(self, n, rid):
+        with self.lock:
+            edits = dict(self.snapshot["edits"])
+            old = edits.pop(f"{n}:{rid}", None)
+            if not old:
+                raise Missing("This text has not been edited.")
+            self._push(f"Restored “{_short(old['original_text'])}”", n, edits)
+
+    def move(self, step):
+        with self.lock:
+            target = self.meta["cursor"] + step
+            if not 0 <= target < len(self.meta["snapshots"]):
+                raise ValueError("Nothing to undo." if step < 0 else "Nothing to redo.")
+            self.meta["cursor"] = target
+            self.save()
+
+
+def _short(text):
+    text = text.replace("\n", " ")
+    return text if len(text) <= 28 else text[:27].rstrip() + "…"
+
+
+def _label(old, new):
+    if not new.strip():
+        return f"Removed “{_short(old)}”"
+    if new == old:
+        return f"Restyled “{_short(old)}”"
+    a, b = old.split(), new.split()
+    head = 0
+    while head < min(len(a), len(b)) and a[head] == b[head]:
+        head += 1
+    tail = 0
+    while tail < min(len(a), len(b)) - head and a[-1-tail] == b[-1-tail]:
+        tail += 1
+    before, after = " ".join(a[head:len(a)-tail]), " ".join(b[head:len(b)-tail])
+    if before and after:
+        return f"“{_short(before)}” to “{_short(after)}”"
+    return f"Added “{_short(after)}”" if after else f"Removed “{_short(before)}”" if before \
+        else f"Rearranged “{_short(old)}”"
+
+
+cache = Cache(80)                              # Measurements and region models
+pixel_cache = Cache(12)                        # Full pages
+
+
+class Store:
+    def __init__(self, root=None):
+        self.root = root or DATA / "documents"
+        self.open, self.lock = {}, threading.Lock()
+
+    def create(self, data, name):
+        doc = Document.create(self.root, data, name)
+        with self.lock:
+            self.open[doc.meta["id"]] = doc
+        return doc
+
+    def get(self, doc_id):
+        if not re.fullmatch(r"[0-9a-f]{12}", doc_id):
+            raise Missing("Document not found.")
+        with self.lock:
+            if doc_id not in self.open:
+                path = self.root / doc_id / "document.json"
+                if not path.exists():
+                    raise Missing("Document not found.")
+                self.open[doc_id] = Document(path.parent, json.loads(path.read_text()))
+            return self.open[doc_id]
+
+    def list(self):
+        found = []
+        for path in self.root.glob("*/document.json"):
+            try:
+                m = json.loads(path.read_text())
+                found.append(dict(id=m["id"], name=m["name"], updated=m["updated"],
+                                  pages=len(m["pages"])))
+            except (OSError, ValueError, KeyError):
+                continue
+        return sorted(found, key=lambda d: d["updated"], reverse=True)
+
+    def delete(self, doc_id):
+        doc = self.get(doc_id)
+        with doc.lock, self.lock:
+            shutil.rmtree(doc.folder)
+            self.open.pop(doc_id, None)
+        cache.drop(doc_id)
+        pixel_cache.drop(doc_id)
+
+
+store = Store()

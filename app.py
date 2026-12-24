@@ -1,24 +1,55 @@
 import base64
+import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
+from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import service
 from engine import require
+from ocr import registry
+from ocr.api import install
+from ocr.catalog import catalog
 from service import LIMIT
 
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+ROOT = Path(__file__).parent
+EDITOR = ROOT / "frontend" / "dist"
+
+
+def warm_up():
+    """Prepare fonts and text recognition so the first page opens faster."""
+    catalog.ensure()
+    load = getattr(registry.get("ocr"), "load", None)
+    if load:
+        load()
+
+
+@asynccontextmanager
+async def lifespan(_):
+    threading.Thread(target=warm_up, daemon=True).start()
+    yield
+
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
 
 
 @app.middleware("http")
 async def local(request, call_next):
-    if request.method == "POST" and request.headers.get("x-glyphedit") != "1":
+    if request.method not in ("GET", "HEAD") and request.headers.get("x-glyphedit") != "1":
         return Response(status_code=403)
     response = await call_next(request)
-    response.headers["Cache-Control"] = "no-store"
+    response.headers.setdefault("Cache-Control", "no-store")
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    if not request.url.path.startswith("/classic") and EDITOR.is_dir():
+        # The editor loads nothing from outside this computer.
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; img-src 'self' data: blob:; font-src 'self' data: blob:; "
+            "style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'")
+        return response
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
         # Text recognition loads its program and language data from jsDelivr.
@@ -66,4 +97,13 @@ async def process(request: Request, number: int, target: int | None = None,
         return Response("Unable to read or verify this PDF.", status_code=422)
 
 
-app.mount("/", StaticFiles(directory=Path(__file__).parent / "web", html=True))
+install(app)
+
+
+@app.get("/classic")
+def classic():
+    return RedirectResponse("/classic/")
+
+
+app.mount("/classic", StaticFiles(directory=ROOT / "web", html=True))
+app.mount("/", StaticFiles(directory=EDITOR if EDITOR.is_dir() else ROOT / "web", html=True))
