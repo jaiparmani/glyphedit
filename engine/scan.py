@@ -1,13 +1,45 @@
 """Approximate edits to text inside images. Every edited page is labeled."""
 import json
+from io import BytesIO
 from math import ceil, floor
 
 import pymupdf as pdf
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageOps, UnidentifiedImageError
 
 from engine import LABEL, open_pdf, preview_scale, render, require
 
 FONTS = {"sans": "helv", "serif": "tiro", "mono": "cour"}
+
+
+def image_to_pdf(data):
+    """Place a JPG or PNG on a single page of the same shape."""
+    try:
+        image = Image.open(BytesIO(data), formats=("JPEG", "PNG"))
+    except UnidentifiedImageError:
+        raise ValueError("Choose a PDF, JPG or PNG file.") from None
+    require(image.width * image.height <= 50_000_000, "Choose an image under 50 megapixels.")
+    kind, turned = image.format, image.getexif().get(274, 1) != 1
+    try:
+        image.load()
+    except (OSError, SyntaxError):
+        raise ValueError("This image is damaged or incomplete.") from None
+    if turned:
+        image = ImageOps.exif_transpose(image)
+    if kind == "PNG":
+        # Show transparent areas as white paper.
+        image = image.convert("RGBA")
+        image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), image).convert("RGB")
+    if turned or kind == "PNG":
+        out = BytesIO()
+        image.save(out, kind, **({"quality": 95} if kind == "JPEG" else {}))
+        data = out.getvalue()
+    # 144 dpi, but at least as long as an A4 page so the text stays usable.
+    scale = max(842, max(image.size) / 2) / max(image.size)
+    doc = pdf.open()
+    page = doc.new_page(width=image.width * scale, height=image.height * scale)
+    require(min(page.rect.width, page.rect.height) >= 40, "This image is too narrow.")
+    page.insert_image(page.rect, stream=data, keep_proportion=False)
+    return doc.tobytes()
 
 
 def median(pixels):
@@ -77,6 +109,8 @@ def change_image(data, number, request):
     page.insert_text((box.x0, baseline), value, fontname=name, fontsize=size,
                      color=tuple(c / 255 for c in ink))
     note = max(7, page.rect.height * .009)
+    # Shrink the label on narrow pages so all of it is visible.
+    note = min(note, page.rect.width / (pdf.get_text_length(LABEL, "helv", 1) + 2))
     strip = pdf.Rect(0, page.rect.height - note * 1.6, page.rect.width, page.rect.height)
     require(not cover.intersects(strip), "This area is reserved for the edit label.")
     if LABEL not in page.get_text():

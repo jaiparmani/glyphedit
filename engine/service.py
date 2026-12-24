@@ -5,7 +5,7 @@ from io import BytesIO
 import pymupdf as pdf
 
 from engine import change, index, open_pdf, render, require
-from scan import change_image
+from scan import change_image, image_to_pdf
 
 LIMIT = 20 * 1024 * 1024
 
@@ -33,6 +33,12 @@ def sample():
 def edit(data, number, target, value):
     result = change(data, number, target, value)
     require(len(result) <= LIMIT, "Result exceeds 20 MB.")
+    return result
+
+
+def convert(data):
+    result = image_to_pdf(data)
+    require(len(result) <= LIMIT, "This image is too large. Try a smaller copy.")
     return result
 
 

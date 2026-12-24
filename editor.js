@@ -32,6 +32,11 @@ async function task(fn) {
 // The local server and the GitHub Pages build run the same Python engine.
 const server = {
   async sample() { return (await fetch('/sample')).blob() },
+  async convert(body) {
+    const response = await fetch('/convert', {method:'POST', body, headers:{'X-GlyphEdit':'1'}})
+    if (!response.ok) throw Error(await response.text())
+    return response.blob()
+  },
   async request(body, n, edit) {
     const headers = {'X-GlyphEdit':'1'}
     if (edit) headers['X-Replacement'] = btoa(Array.from(new TextEncoder().encode(edit.scan || edit.value),
@@ -71,6 +76,7 @@ function browser() {
   const blob = bytes => new Blob([bytes], {type:'application/pdf'})
   return {
     async sample() { return blob(await call('sample')) },
+    async convert(body) { return blob(await call('convert', await body.arrayBuffer())) },
     async request(body, n, edit) {
       const data = await body.arrayBuffer()
       if (edit?.scan) return blob(await call('edit_image', data, n, edit.scan))
@@ -183,8 +189,9 @@ $('recognize').onclick = () => task(recognize)
 function load(getFile, name) {
   if (past.length && !confirm('Close this document and discard its edit history?')) return
   task(async () => {
-    const data = await getFile()
+    let data = await getFile()
     if (data.size > 20 * 1024 * 1024) throw Error('File exceeds 20 MB.')
+    if (await data.slice(0, 5).text() !== '%PDF-') data = await engine.convert(data)
     await show(data, 0, true)
     past = []
     future = []
@@ -235,7 +242,7 @@ $('redo').onclick = () => restore(future, past)
 $('export').onclick = () => {
   const link = document.createElement('a')
   link.href = URL.createObjectURL(file)
-  link.download = $('name').textContent.replace(/\.pdf$/i,'') + '-edited.pdf'
+  link.download = $('name').textContent.replace(/\.(pdf|jpe?g|png)$/i,'') + '-edited.pdf'
   link.click()
   setTimeout(() => URL.revokeObjectURL(link.href), 30000)
   status('Exported the current PDF with applied edits.')
