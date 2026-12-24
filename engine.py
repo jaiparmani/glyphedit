@@ -8,6 +8,9 @@ from pypdf import PdfReader
 from pypdf.generic import ByteStringObject
 
 
+MAX_PAGE = 14400  # Largest page side in points that PDF viewers commonly support.
+
+
 def require(condition, reason):
     if not condition:
         raise ValueError(reason)
@@ -20,7 +23,7 @@ def open_pdf(data, number):
             "Encrypted documents are unsupported.")
     require(0 <= number < len(doc), "Page unavailable.")
     page = doc[number]
-    require(0 < page.rect.width <= 2200 and 0 < page.rect.height <= 2200,
+    require(0 < page.rect.width <= MAX_PAGE and 0 < page.rect.height <= MAX_PAGE,
             "Page size outside the preview limit.")
     return doc, page
 
@@ -100,8 +103,14 @@ def index(data, page):
     return stream, spans, maps, chars
 
 
+def preview_scale(page):
+    """Use 144 dpi, reduced on large pages so no side exceeds 4400 pixels."""
+    return min(2, 4400 / max(page.rect.width, page.rect.height))
+
+
 def render(page):
-    pix = page.get_pixmap(matrix=pdf.Matrix(2, 2))
+    scale = preview_scale(page)
+    pix = page.get_pixmap(matrix=pdf.Matrix(scale, scale))
     return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
 
 
@@ -144,8 +153,12 @@ def change(data, number, target, value):
             raise ValueError("Text would overlap another run.")
     diff = ImageChops.difference(before, render(updated))
     require(diff.getbbox(), "No visible change.")
-    region = (original | box) + (-2, -span["size"]*.4, 2, span["size"]*.4)
-    ImageDraw.Draw(diff).rectangle((floor(region.x0*2), floor(region.y0*2),
-                                    ceil(region.x1*2), ceil(region.y1*2)), fill=0)
+    scale = preview_scale(page)
+    # Allow for antialiasing, which covers more of the page at reduced scales.
+    pad = max(2, 2 / scale)
+    rise = max(span["size"] * .4, pad if scale < 2 else 0)
+    region = (original | box) + (-pad, -rise, pad, rise)
+    ImageDraw.Draw(diff).rectangle((floor(region.x0*scale), floor(region.y0*scale),
+                                    ceil(region.x1*scale), ceil(region.y1*scale)), fill=0)
     require(not diff.getbbox(), "Unexpected differences outside the edited area.")
     return result

@@ -4,10 +4,12 @@ from io import BytesIO
 
 import pymupdf as pdf
 from fastapi.testclient import TestClient
+from PIL import Image
 from pypdf import PdfReader
 
 from app import app, sample
 from engine import change, index, open_pdf
+from service import view
 
 
 def regions(data, n=0):
@@ -77,6 +79,25 @@ class EditorTests(unittest.TestCase):
         data = doc.tobytes()
         with self.assertRaisesRegex(ValueError, "move other text"):
             change(data, 0, regions(data)[0]["id"], "Longer")
+
+    def test_large_page(self):
+        for width, height in [(2144, 3063), (14400, 9000)]:
+            with self.subTest(width=width):
+                doc = pdf.open()
+                page = doc.new_page(width=width, height=height)
+                page.insert_text((200, 300), "Large page", fontsize=40)
+                page.insert_text((200, 600), "Neighbor", fontsize=40)
+                data = doc.tobytes()
+                info = view(data, 0)
+                self.assertEqual((info["width"], info["height"]), (width, height))
+                size = Image.open(BytesIO(base64.b64decode(info["image"]))).size
+                self.assertLessEqual(max(size), 4401)
+                edited = change(data, 0, info["spans"][0]["id"], "Changed")
+                self.assertEqual([s["text"] for s in regions(edited)], ["Changed", "Neighbor"])
+        doc = pdf.open()
+        doc.new_page(width=14401, height=500)
+        with self.assertRaisesRegex(ValueError, "preview limit"):
+            view(doc.tobytes(), 0)
 
     def test_api(self):
         with TestClient(app) as client:

@@ -21,7 +21,7 @@ Open [localhost:8765](http://127.0.0.1:8765) and choose **Try a sample**. Change
 - The browser holds the current PDF and ten previous revisions in memory. Refreshing clears the session. Export saves applied changes only.
 - A loopback FastAPI service receives the PDF on each operation. No document database, external fonts, analytics or cloud processing. Keep the server local and use trusted files.
 - PyMuPDF renders a preview and reports painted glyphs. pypdf parses drawing instructions. The engine aligns character codes with glyphs in drawing order, rewrites a single text operation and creates a separate content stream for that page.
-- Reopening the result checks Unicode, baseline, font, size, color and neighboring glyph positions. A 144 dpi image comparison rejects visible differences outside a padded edit region. This cannot catch every collision with graphics inside that region. Inspect the preview before using the export.
+- Reopening the result checks Unicode, baseline, font, size, color and neighboring glyph positions. An image comparison at up to 144 dpi rejects visible differences outside a padded edit region. This cannot catch every collision with graphics inside that region. Inspect the preview before using the export.
 
 ## Static build for GitHub Pages
 
@@ -29,7 +29,7 @@ After starting the app once, run `sh build_site.sh` to create `_site/`, which an
 
 ## Current limits
 
-20 MB per PDF, page dimensions up to 2,200 points. Supports simple horizontal text and a subset of Identity-H fonts. Standard WinAnsi Latin fonts allow printable ASCII. For other fonts, try characters already visible in that font on the page. Fonts without an embedded program can render differently across viewers.
+20 MB per PDF, page dimensions up to 14,400 points. Pages over 2,200 points are previewed and compared at reduced resolution. Supports simple horizontal text and a subset of Identity-H fonts. Standard WinAnsi Latin fonts allow printable ASCII. For other fonts, try characters already visible in that font on the page. Fonts without an embedded program can render differently across viewers.
 
 Rotated pages, nested forms, explicit kerning arrays, scans and complex scripts may be view-only or have limited editable regions. No OCR, automatic font substitution, paragraph reflow or font uploads yet. A line may consist of several selectable regions. Avoid digitally signed PDFs because rewriting invalidates signatures. This tool is unsuitable for secure redaction. Only edit files and fonts you have permission to use.
 
