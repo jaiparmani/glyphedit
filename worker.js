@@ -6,10 +6,10 @@ async function start() {
   postMessage({progress:'Loading the PDF engine. The first visit takes longer…'})
   importScripts(PYODIDE + 'pyodide.js')
   const runtime = await loadPyodide({indexURL:PYODIDE})
-  const manifest = await (await fetch('engine/manifest.json')).json()
+  const manifest = await (await fetch('engine/manifest.json' + location.search)).json()
   await runtime.loadPackage(['pymupdf', 'pillow', new URL('engine/' + manifest.pypdf, location).href])
   for (const name of ['engine.py', 'service.py']) {
-    const response = await fetch('engine/' + name)
+    const response = await fetch('engine/' + name + location.search)
     if (!response.ok) throw Error('Missing ' + name)
     runtime.FS.writeFile(name, await response.text())
   }

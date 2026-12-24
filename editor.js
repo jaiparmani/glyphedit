@@ -51,7 +51,7 @@ function browser() {
   }
   function call(name, ...args) {
     if (!worker) {
-      worker = new Worker('worker.js')
+      worker = new Worker('worker.js?v=' + settings.version)
       worker.onmessage = ({data}) => {
         if (data.progress) return status(data.progress)
         if (data.fatal) return fail(data.fatal)
@@ -75,7 +75,9 @@ function browser() {
     }
   }
 }
-const engine = document.querySelector('meta[name=engine]').content === 'browser' ? browser() : server
+const settings = document.querySelector('meta[name=engine]')
+settings.version = settings.dataset.version || ''
+const engine = settings.content === 'browser' ? browser() : server
 function resize() {
   const available = $('canvas').clientWidth - 56
   $('paper').style.width = (zoom ? zoom * 720 : Math.min(available, 820)) + 'px'
