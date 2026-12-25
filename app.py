@@ -1,4 +1,6 @@
 import base64
+import os
+import secrets
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -34,11 +36,39 @@ async def lifespan(_):
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
+# Hosted mode is explicitly opt-in; local development stays loopback-only.
+HOSTED = os.environ.get("GLYPHEDIT_HOSTED") == "1"
+HOSTS = ["localhost", "127.0.0.1", "testserver"]
+EXPECTED_AUTH = b""
+if HOSTED:
+    password = os.environ.get("GLYPHEDIT_PASSWORD", "")
+    username = os.environ.get("GLYPHEDIT_USERNAME", "glyph")
+    if len(password) < 16 or ":" in username:
+        raise RuntimeError("Set GLYPHEDIT_PASSWORD to a strong password of at least 16 characters.")
+    EXPECTED_AUTH = base64.b64encode(f"{username}:{password}".encode())
+    for hostname in (os.environ.get("GLYPHEDIT_PUBLIC_HOST"), os.environ.get("RAILWAY_PUBLIC_DOMAIN")):
+        if hostname:
+            HOSTS.append(hostname)
+    if os.environ.get("RAILWAY_ENVIRONMENT_ID"):
+        HOSTS.append("healthcheck.railway.app")
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=HOSTS)
+
+
+@app.get("/healthz")
+def healthz():
+    # Liveness only; test /api/health and OCR separately after deployment.
+    return {"ok": True}
 
 
 @app.middleware("http")
 async def local(request, call_next):
+    if HOSTED and not (request.url.path == "/healthz" and request.method in ("GET", "HEAD")):
+        scheme, _, credential = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "basic" or not secrets.compare_digest(credential.encode(), EXPECTED_AUTH):
+            return Response("Authentication required.", status_code=401, headers={
+                "WWW-Authenticate": 'Basic realm="GlyphEdit", charset="UTF-8"',
+                "Cache-Control": "no-store",
+            })
     if request.method not in ("GET", "HEAD") and request.headers.get("x-glyphedit") != "1":
         return Response(status_code=403)
     response = await call_next(request)
