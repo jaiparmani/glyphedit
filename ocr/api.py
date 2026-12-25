@@ -1,4 +1,5 @@
 """/api routes. Handlers are plain functions, so slow work runs in worker threads."""
+import os
 from typing import Literal
 from urllib.parse import quote
 
@@ -108,7 +109,9 @@ def page_image(doc_id: str, n: int, original: bool = False):
 def detect(doc_id: str, n: int, later: BackgroundTasks, force: bool = False):
     doc = store.get(doc_id)
     regions = doc.regions(n, force)
-    if regions and regions[0]["mode"] == "image" and not doc.meta["blocked"]:
+    # On a low-memory cloud instance, defer full-page font measurement until needed.
+    if (os.environ.get("GLYPHEDIT_HOSTED") != "1" and regions
+            and regions[0]["mode"] == "image" and not doc.meta["blocked"]):
         later.add_task(doc.prepare, n)
     return dict(regions=regions, doc=doc.public())
 
