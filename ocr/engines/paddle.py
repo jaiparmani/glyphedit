@@ -11,6 +11,14 @@ from ..interfaces import OcrLine
 os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
 
 
+def _inference_options():
+    # PaddlePaddle 3.3.x oneDNN crashes on PIR array attributes on x86 CPU.
+    # Keep the original desktop settings; use the portable CPU path in cloud.
+    if os.environ.get("GLYPHEDIT_HOSTED") == "1":
+        return {"device": "cpu", "enable_mkldnn": False, "cpu_threads": 1}
+    return {}
+
+
 class PaddleEngine:
     name = "paddleocr"
 
@@ -24,7 +32,7 @@ class PaddleEngine:
                 from paddleocr import PaddleOCR
                 self._model = PaddleOCR(
                     lang=os.environ.get("GLYPHEDIT_LANG", "en"), use_doc_orientation_classify=False,
-                    use_doc_unwarping=False, use_textline_orientation=True)
+                    use_doc_unwarping=False, use_textline_orientation=True, **_inference_options())
         return self._model
 
     def read(self, image):
@@ -89,6 +97,6 @@ class PaddleEngine:
         with self._lock:
             if self._reader is None:
                 from paddleocr import TextRecognition
-                self._reader = TextRecognition(model_name="PP-OCRv6_medium_rec")
+                self._reader = TextRecognition(model_name="PP-OCRv6_medium_rec", **_inference_options())
             result = self._reader.predict(np.ascontiguousarray(crop[:, :, ::-1]))[0]
         return result["rec_text"].strip(), float(result["rec_score"])
