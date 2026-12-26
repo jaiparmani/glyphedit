@@ -19,6 +19,7 @@ export function App() {
   const doc = useStore((s) => s.doc)
   const error = useStore((s) => s.error)
   const retry = useStore((s) => s.retry)
+  const retryLabel = useStore((s) => s.retryLabel)
   const busy = useStore((s) => s.busy)
   const unsaved = useStore((s) => !!s.draft || (!!s.session && isDirty(s.session)))
   const input = useRef<HTMLInputElement>(null)
@@ -159,7 +160,7 @@ export function App() {
         {error && (
           <div className="message">
             <span>{error}</span>
-            {retry && <button className="again" data-testid="retry" onClick={() => { store.set({ error: null, retry: null }); retry() }}>Try again</button>}
+            {retry && <button className="again" data-testid="retry" onClick={() => { store.set({ error: null, retry: null }); retry() }}>{retryLabel ?? 'Try again'}</button>}
             <button onClick={() => store.set({ error: null, retry: null })} aria-label="Dismiss message">×</button>
           </div>
         )}

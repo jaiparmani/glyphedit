@@ -632,7 +632,11 @@ class _Spacer:
         close = [g for g in seen if g < max(2.2 * natural, .9 * auto.size)]
         spaced = style.letter_spacing == auto.letter_spacing and style.stretch == auto.stretch
         own = renderer.advance(" ", style, font) + 2 * style.letter_spacing * style.stretch
-        usual = float(np.median(close)) if close else natural
+        usual = self.common = float(np.median(close)) if close else natural
+        # Printed width of the words compared with the font's own
+        self.true = float(np.clip(np.median([
+            (w.x1 - w.x0) / max(1e-3, _extent(w.text, w.face, auto))
+            for r in model.rows for w in r.words]), .85, 1.15))
         self.usual = usual * self.scale if spaced and (
             font.family == model.matches[0].font.family) else own
         self.limit = max(2.2 * usual, .9 * auto.size)
@@ -642,8 +646,18 @@ class _Spacer:
         if a.source is None or b.source is None or self.next.get(id(a.source)) is not b.source:
             return None
         auto = self.model.style
-        return b.source.x0 - a.source.x1 - _bearings(
+        gap = b.source.x0 - a.source.x1 - _bearings(
             a.source.text, b.source.text, a.source.face, b.source.face, auto, auto)
+        # A speck of dirt beside a word counts as part of it and makes the gap look narrow. When
+        # that word is printed anew the speck goes, so its room belongs to the gap again.
+        missing = self.common - gap
+        if missing > .06 * auto.size:
+            for token in (a, b):
+                word = token.source
+                extra = word.x1 - word.x0 - _extent(word.text, word.face, auto) * self.true
+                if token.kept is None and extra > .06 * auto.size:
+                    return gap + min(missing, extra)
+        return gap
 
     def tab(self, a, b):
         """Where the next word starts if a wide gap, as in a table, comes before it."""

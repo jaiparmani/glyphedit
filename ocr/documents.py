@@ -19,6 +19,7 @@ import pymupdf as pdf
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 import service
+from engine import MissingLetters
 from objects.pages import Objects
 
 from . import geometry as geo
@@ -633,12 +634,12 @@ class Document:
         m["cursor"] = len(m["snapshots"]) - 1
         self.save()
 
-    def edit(self, n, rid, text, quad=None, style=None):
+    def edit(self, n, rid, text, quad=None, style=None, stand_in=False):
         with self.lock:
             if self.meta["blocked"]:
                 raise Blocked(self.meta["blocked"])
             if self.page(n)["mode"] == "exact":
-                return self._edit_exact(n, rid, text)
+                return self._edit_exact(n, rid, text, stand_in)
             region, model, text, quad, style = self._checked(n, rid, text, quad, style)
             edits = dict(self.snapshot["edits"])
             edits[f"{n}:{rid}"] = self._record(n, region, text, quad, style) | dict(time=now())
@@ -646,16 +647,33 @@ class Document:
             self._compose(n, [e for e in edits.values() if e["page"] == n])
             self._push(_label(region["text"], text), n, edits)
 
-    def _edit_exact(self, n, rid, text):
+    @staticmethod
+    def set_exact(data, n, target, text, stand_in=False):
+        """Edit a PDF's own text. Returns the new file and the font that stood in, if any."""
+        try:
+            return service.edit(data, n, target, text), None
+        except MissingLetters as missing:
+            from . import standin              # Needs the font collection, which most edits do not
+            _, page = service.open_pdf(data, n)
+            page.set_rotation(0)
+            span = next(s for s in service.index(data, page)[1] if s["id"] == target)
+            font, same = standin.suggest(data, n, span, text)
+            if not stand_in:
+                raise standin.NeedsFont(missing.letters, font, same) from None
+            return service.edit(data, n, target, text, standin.cut(font, text)), font
+
+    def _edit_exact(self, n, rid, text, stand_in=False):
         if not re.fullmatch(r"x\d+", rid):
             raise Missing("That text is no longer on the page. Detect text again.")
         region = self.region(n, rid)
-        data = service.edit(self.pdf_bytes(), n, int(rid[1:]), text)
+        data, font = self.set_exact(self.pdf_bytes(), n, int(rid[1:]), text, stand_in)
         self.meta["revisions"] += 1
         number = self.meta["revisions"]
         write(self.folder / f"r{number}.pdf", data)
         self._push(_label(region["text"], text), n, revision=number)
         self.snapshot["exact"] = [region["text"], text]
+        if font:
+            self.snapshot["fonts"] = {text: f"{font.family} {font.style}"}
         self.save()
 
     def restore(self, n, rid):

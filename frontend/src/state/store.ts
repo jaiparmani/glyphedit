@@ -29,6 +29,8 @@ export interface State {
   error: string | null
   /** Does again what just failed, when that makes sense. */
   retry: (() => void) | null
+  /** What the retry button says, when it does something other than try again. */
+  retryLabel: string | null
   level: Level
   outlines: boolean
   session: Session | null
@@ -73,7 +75,7 @@ export interface State {
 }
 
 const initial: State = {
-  doc: null, page: 0, regions: [], detecting: false, detectFailed: false, busy: null, error: null, retry: null,
+  doc: null, page: 0, regions: [], detecting: false, detectFailed: false, busy: null, error: null, retry: null, retryLabel: null,
   level: 'line', outlines: true, session: null, editing: false, typography: null, measuring: false, patch: null,
   previewing: false, fonts: [], hosted: false, adjust: false, perspective: false, compare: false,
   view: { scale: 1, x: 0, y: 0 }, reveal: null,
@@ -115,7 +117,7 @@ export function createStore() {
   let imagesAbort: AbortController | undefined
 
   const fail = (error: unknown, retry: (() => void) | null = null) => {
-    if (!isAbort(error)) set({ error: message(error), retry })
+    if (!isAbort(error)) set({ error: message(error), retry, retryLabel: null })
   }
 
   function closeSession() {
@@ -224,6 +226,9 @@ export function createStore() {
       } catch (error) {
         // An open edit stays open, so saving it again is always possible.
         fail(error, get().session ? () => void commit() : null)
+        const font = error instanceof ApiError ? error.font : undefined
+        if (font && get().session)
+          set({ retry: () => void commit(true), retryLabel: `Use ${font.family} ${font.style}` })
         return false
       } finally {
         set({ busy: null })
@@ -290,15 +295,15 @@ export function createStore() {
   }
 
   /** Save the open edit if it changed. Resolves false if it could not be saved. */
-  function commit(): Promise<boolean> {
+  function commit(standIn = false): Promise<boolean> {
     // A second request while saving must not write the same change twice.
-    saving ??= save().finally(() => {
+    saving ??= save(standIn).finally(() => {
       saving = null
     })
     return saving
   }
 
-  async function save(): Promise<boolean> {
+  async function save(standIn: boolean): Promise<boolean> {
     const session = get().session
     if (!session) {
       await queue
@@ -317,6 +322,7 @@ export function createStore() {
       const next = await api.edit(doc.id, page, {
         region_id: session.region.id,
         text: session.text,
+        ...(standIn ? { stand_in: true } : {}),
         ...(exact ? {} : { quad: session.quad, ...(session.style ? { style: session.style } : {}) }),
       })
       // Keep the preview on screen until the saved page has loaded.

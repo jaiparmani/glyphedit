@@ -90,7 +90,7 @@ def batch(doc, items, label=None):
         if doc.meta["blocked"]:
             raise Blocked(doc.meta["blocked"])
         edits, touched, pairs = dict(doc.snapshot["edits"]), set(), []
-        data = None
+        data, fonts = None, {}
         for item in items:
             n, rid, text = item["page"], item["region_id"], item["text"]
             region = doc.region(n, rid)
@@ -104,7 +104,9 @@ def batch(doc, items, label=None):
                     raise Conflict(f"“{_short(region['text'])}” could not be found any more.")
                 span = min(same, key=lambda s: np.hypot(s["box"][0] * scale - x[0],
                                                         s["box"][1] * scale - x[1]))
-                data = service.edit(data, n, span["id"], text)
+                data, font = doc.set_exact(data, n, span["id"], text, item.get("stand_in"))
+                if font:
+                    fonts[text] = f"{font.family} {font.style}"
                 pairs.append([region["text"], text, n])
                 continue
             style = item.get("style")
@@ -125,6 +127,8 @@ def batch(doc, items, label=None):
         doc._push(label or f"Changed {len(items)} texts", items[0]["page"], edits, revision)
         if pairs:
             doc.snapshot["exact_many"] = pairs
+            if fonts:
+                doc.snapshot["fonts"] = fonts
             doc.save()
 
 

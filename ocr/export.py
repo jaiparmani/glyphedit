@@ -33,7 +33,8 @@ def provenance(doc, page=None):
         if s.get("cleared"):
             exact = []
         pairs = [(*s["exact"], s["page"])] if "exact" in s else s.get("exact_many", [])
-        exact += [dict(page=n + 1, before=a, after=b, time=s["time"], method="original PDF font")
+        exact += [dict(page=n + 1, before=a, after=b, time=s["time"], method=f"PDF text set in {s['fonts'][b]}" if b in s.get("fonts", {})
+                       else "original PDF font")
                   for a, b, n in pairs if page in (None, n)]
     changes = [dict(page=e["page"] + 1, before=e["original_text"], after=e["text"],
                     font=e["font"], box=e["quad"], time=e["time"], method="image")

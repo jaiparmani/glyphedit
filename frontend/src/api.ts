@@ -2,6 +2,8 @@ import { inBrowser, request } from './backend'
 import type { Asset, Doc, ExportFormat, FontInfo, ObjectChange, ObjectResult, PageObject, Point, Quad, RecentDoc, Region, Sample, Style, Typography } from './types'
 
 export class ApiError extends Error {
+  /** Set when the PDF lacks letters and this full font could be used instead. */
+  font?: { family: string; style: string; same: boolean }
   constructor(message: string, readonly status: number) {
     super(message)
   }
@@ -22,7 +24,12 @@ async function send(path: string, init: RequestInit = {}): Promise<Response> {
         await pause(attempt, init.signal)
         continue
       }
-      if (!response.ok) throw new ApiError(await detail(response), response.status)
+      if (!response.ok) {
+        const copy = response.clone()
+        const failed = new ApiError(await detail(response), response.status)
+        failed.font = (await copy.json().catch(() => null))?.font
+        throw failed
+      }
       return response
     } catch (error) {
       if (error instanceof ApiError) throw error
@@ -148,6 +155,7 @@ export interface EditBody {
   text: string
   quad?: Quad
   style?: Style
+  stand_in?: boolean
 }
 
 /** Reads the file name from a Content-Disposition header, preferring the UTF-8 form. */
@@ -201,7 +209,7 @@ export const api = {
   typography: (id: string, n: number, rid: string, signal?: AbortSignal) =>
     json<Typography>(`${region(id, n, rid)}/typography`, { signal }),
   fonts: () => json<FontInfo[]>('/api/fonts'),
-  async preview(id: string, n: number, body: Required<EditBody>, signal?: AbortSignal): Promise<PreviewResult> {
+  async preview(id: string, n: number, body: Required<Omit<EditBody, 'stand_in'>>, signal?: AbortSignal): Promise<PreviewResult> {
     const response = await send(`${page(id, n)}/preview`, post(body, signal))
     const [x, y, w, h] = (response.headers.get('X-Patch-Box') ?? '').split(',').map(Number)
     if (![x, y, w, h].every(Number.isFinite)) throw new ApiError('The preview came back without a position.', 500)

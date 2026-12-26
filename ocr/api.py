@@ -42,10 +42,11 @@ class EditIn(BaseModel):
     text: str = Field(max_length=5000)
     quad: tuple[Point, Point, Point, Point] | None = None
     style: StyleIn | None = None
+    stand_in: bool = False                     # Set missing letters in the suggested full font
 
     def args(self):
         return (self.region_id, self.text, self.quad,
-                self.style.model_dump() if self.style else None)
+                self.style.model_dump() if self.style else None, self.stand_in)
 
 
 Quad = tuple[Point, Point, Point, Point]
@@ -103,7 +104,7 @@ def install(app):
              registry.Unavailable: 503}
     for kind, code in codes.items():
         app.add_exception_handler(kind, lambda _, exc, code=code: JSONResponse(
-            {"detail": str(exc)}, status_code=code))
+            {"detail": str(exc), **getattr(exc, "extra", {})}, status_code=code))
 
     @app.exception_handler(OSError)
     def disk(_, exc):
@@ -292,7 +293,7 @@ def typography(doc_id: str, n: int, rid: str):
 
 @router.post("/documents/{doc_id}/pages/{n}/preview")
 def preview(doc_id: str, n: int, edit: EditIn):
-    done = store.get(doc_id).preview(n, *edit.args())
+    done = store.get(doc_id).preview(n, *edit.args()[:4])
     if done is None:
         return Response(status_code=204)
     h, w = done.pixels.shape[:2]

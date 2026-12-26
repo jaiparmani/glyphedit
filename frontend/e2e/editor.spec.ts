@@ -218,3 +218,18 @@ function threePages() {
   parts.push(`trailer<</Size ${at.length + 1}/Root 1 0 R>>\nstartxref\n${start}\n%%EOF`)
   return Buffer.from(parts.join(''), 'latin1')
 }
+
+test('a PDF without the needed letters offers a full font before anything changes', async ({ page }) => {
+  await page.goto('/')
+  await page.getByTestId('file-input').setInputFiles('e2e/coves.pdf')
+  await panel(page)
+  await page.getByTestId('region-item').filter({ hasText: 'Eleven quiet coves' }).click()
+  await panel(page)
+  await page.getByLabel('Replacement').fill('Twelve quiet coves')
+  await page.getByTestId('commit').click()
+  await expect(page.locator('.message')).toContainText('has no “T w”')
+  await expect(page.getByTestId('undo')).toBeDisabled()
+  await page.getByRole('button', { name: 'Use Crimson Text Bold' }).click()
+  await expect(page.getByTestId('undo')).toBeEnabled()
+  await expect(page.locator('.message')).toHaveCount(0)
+})
