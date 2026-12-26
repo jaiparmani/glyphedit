@@ -33,7 +33,7 @@ The object keeps its place in the stacking order and can leave its old clip. For
 ## Tested
 
 - 14 kinds of generated PDF: single, several overlapping, repeated, transparent, rotated page and picture, offset origin with a larger unit, clipped and mirrored, nested forms, inline, scanned, hybrid, mixed page sizes, 120 pages, and password-protected. Results are compared in MuPDF and PDFium, including that nothing outside the edit changes.
-- Desktop browser: every tool, undo and redo of a whole session, paste, drop, drawing, passwords, both themes.
+- Desktop browser (Chromium only): select, move, resize, rotate, flip, crop, duplicate, delete, replace one or all, HEIC, extract, ZIP, compare, searching scanned pages, undo and redo of a whole session, paste, drop, drawing, passwords, both themes. Desktop Safari and Firefox were not tested.
 - iPhone Simulator (iPhone 18 Pro, Safari): selecting, moving, pinch zoom, replacing from the photo library, Images panel, export dialog.
 
 ## Open
