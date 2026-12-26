@@ -540,10 +540,12 @@ def _label(old, new):
         else f"Rearranged “{_short(old)}”"
 
 
-cache = Cache(80)                              # Measurements and region models
-object_cache = Cache(60)                       # Parsed PDFs and thumbnails
+# The hosted personal instance has a much smaller memory budget than desktops.
+_hosted = os.environ.get("GLYPHEDIT_HOSTED") == "1"
+cache = Cache(12 if _hosted else 80)            # Measurements and region models
+object_cache = Cache(8 if _hosted else 60)      # Parsed PDFs and thumbnails
 list_cache = Cache(5000)                       # Which pictures each page draws
-pixel_cache = Cache(12)                        # Full pages
+pixel_cache = Cache(2 if _hosted else 12)       # Full pages
 
 
 class Store:
