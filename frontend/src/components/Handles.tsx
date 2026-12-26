@@ -1,40 +1,23 @@
 import { Circle, Line } from 'react-konva'
 import type { KonvaEventObject } from 'konva/lib/Node'
 import {
-  center, dragCorner, midpoint, moveQuad, resizeQuad, rotateQuad, toPage, type ResizeHandle,
+  center, dragCorner, midpoint, moveQuad, resizeQuad, rotateQuad, type ResizeHandle,
 } from '../geometry'
+import { coarse, follow } from '../state/drag'
 import { store, useStore } from '../state/store'
 import type { Point, Quad } from '../types'
 
 type Drag = (start: Quad, from: Point, to: Point) => Quad
 
-/** Follow the pointer across the whole window until it is released. */
-function follow(e: KonvaEventObject<MouseEvent | TouchEvent>, drag: Drag) {
-  e.cancelBubble = true
-  const stage = e.target.getStage()
-  const session = store.get().session
-  if (!stage || !session) return
-  const box = stage.container().getBoundingClientRect()
-  const at = (event: MouseEvent | Touch): Point =>
-    toPage(store.get().view, [event.clientX - box.left, event.clientY - box.top])
-  const first = 'touches' in e.evt ? e.evt.touches[0] : e.evt
-  const from = at(first)
-  const start = session.quad
-  const move = (event: PointerEvent) => store.change({ quad: drag(start, from, at(event)) })
-  const end = () => {
-    window.removeEventListener('pointermove', move)
-    window.removeEventListener('pointerup', end)
-    window.removeEventListener('pointercancel', end)
-  }
-  window.addEventListener('pointermove', move)
-  window.addEventListener('pointerup', end)
-  window.addEventListener('pointercancel', end)
+function press(e: KonvaEventObject<MouseEvent | TouchEvent>, drag: Drag) {
+  const start = store.get().session?.quad
+  if (start) follow(e, { move: (from, to) => store.change({ quad: drag(start, from, to) }) })
 }
 
 export function Handles({ quad }: { quad: Quad }) {
   const scale = useStore((s) => s.view.scale)
   const perspective = useStore((s) => s.perspective)
-  const radius = 6 / scale
+  const radius = (coarse() ? 8 : 6) / scale
 
   const top = midpoint(quad[0], quad[1])
   const bottom = midpoint(quad[3], quad[2])
@@ -64,8 +47,9 @@ export function Handles({ quad }: { quad: Quad }) {
       stroke="#5145d9"
       strokeWidth={2}
       strokeScaleEnabled={false}
-      onMouseDown={(e) => follow(e, drag)}
-      onTouchStart={(e) => follow(e, drag)}
+      hitStrokeWidth={coarse() ? 30 : 8}
+      onMouseDown={(e) => press(e, drag)}
+      onTouchStart={(e) => press(e, drag)}
       onMouseEnter={cursor(hint)}
       onMouseLeave={cursor('default')}
     />
@@ -86,8 +70,8 @@ export function Handles({ quad }: { quad: Quad }) {
         strokeWidth={2}
         strokeScaleEnabled={false}
         fill="#00000000"
-        onMouseDown={(e) => follow(e, (start, from, to) => moveQuad(start, to[0] - from[0], to[1] - from[1]))}
-        onTouchStart={(e) => follow(e, (start, from, to) => moveQuad(start, to[0] - from[0], to[1] - from[1]))}
+        onMouseDown={(e) => press(e, (start, from, to) => moveQuad(start, to[0] - from[0], to[1] - from[1]))}
+        onTouchStart={(e) => press(e, (start, from, to) => moveQuad(start, to[0] - from[0], to[1] - from[1]))}
         onMouseEnter={cursor('move')}
         onMouseLeave={cursor('default')}
       />

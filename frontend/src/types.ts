@@ -57,6 +57,70 @@ export interface Page {
   height: number
   mode: Mode
   version: string
+  /** PDF points per page pixel. */
+  scale: number
+}
+
+export type Fit = 'contain' | 'cover' | 'stretch' | 'original' | 'custom'
+export type Crop = [number, number, number, number]
+
+/** Something on a page. Text, vector art and notes share this shape on the server. */
+export interface PageObject {
+  id: string
+  type: 'text' | 'image' | 'vector' | 'annotation' | 'drawing' | 'page'
+  page: number
+  /** Top-left, top-right, bottom-right, bottom-left, in page pixels. */
+  quad: Quad
+  origin: 'native' | 'vision' | 'manual' | 'added'
+  z: number
+  visible: boolean
+  modified: boolean
+  /** Why it cannot be edited, if it cannot. */
+  locked: string | null
+  base_quad: Quad | null
+  /** The part of the picture the frame shows, as fractions; outside 0..1 is empty. */
+  crop: Crop
+  fit: Fit
+  flip_h: boolean
+  flip_v: boolean
+  opacity: number
+  asset: string | null
+  source: { width?: number; height?: number; format?: string; bytes?: number; alpha?: boolean; dpi?: number | null; name?: string }
+  digest: string | null
+  repeats: number
+  confidence: number | null
+  kind: 'photo' | 'graphic' | null
+  label: string
+  stroke: { points: Point[]; box: [number, number, number, number]; color: string; width: number } | null
+}
+
+export interface Asset {
+  id: string
+  name: string
+  format: string
+  width: number
+  height: number
+  bytes: number
+  alpha: boolean
+  dpi: number | null
+}
+
+export interface ObjectChange {
+  quad?: Quad
+  crop?: Crop
+  fit?: Fit
+  flip_h?: boolean
+  flip_v?: boolean
+  opacity?: number
+  hidden?: boolean
+  asset?: string
+  scope?: 'one' | 'all'
+}
+
+export interface ObjectResult {
+  doc: Doc
+  id: string | null
+  objects: PageObject[]
 }
 
 export interface Doc {
@@ -70,6 +134,8 @@ export interface Doc {
   can_undo: boolean
   can_redo: boolean
   blocked: string | null
+  /** The PDF's owner does not allow changes. */
+  restricted: boolean
 }
 
 export interface Match {

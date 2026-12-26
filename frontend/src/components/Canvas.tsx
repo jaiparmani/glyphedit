@@ -1,31 +1,55 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { Image as KonvaImage, Layer, Stage } from 'react-konva'
+import { Image as KonvaImage, Layer, Line, Rect, Stage } from 'react-konva'
 import type { KonvaEventObject } from 'konva/lib/Node'
-import { imageUrl } from '../api'
+import { imageUrl, sourceUrl, withoutUrl } from '../api'
 import { bounds, fitView, toScreen, zoomAt } from '../geometry'
+import { cancelDrag, follow, newPress } from '../state/drag'
+import { pickPicture } from '../state/files'
 import { loadImage } from '../state/images'
+import { pickAt, shapeOf, type Shape } from '../state/objects'
 import { shownRegions } from '../state/regions'
 import { store, useStore } from '../state/store'
-import type { Point } from '../types'
+import type { PageObject, Point } from '../types'
 import { Handles } from './Handles'
 import { InlineEditor } from './InlineEditor'
+import { Guides, ObjectHandles, ObjectShape, Picture, Stroke, dragObject } from './ObjectLayer'
+import { ObjectToolbar } from './ObjectToolbar'
 import { RegionShape } from './RegionOverlay'
 
 /** The image for a URL; the previous one stays up while the next loads for the same key. */
-function usePageImage(key: string, url: string | null) {
-  const [loaded, setLoaded] = useState<{ key: string; image: HTMLImageElement } | null>(null)
+function usePageImage(key: string, url: string | null, quiet = false) {
+  const [loaded, setLoaded] = useState<{ key: string; url: string; image: HTMLImageElement } | null>(null)
   useEffect(() => {
     if (!url) return
     let live = true
     loadImage(url).then(
-      (image) => live && setLoaded({ key, image }),
-      (error) => live && store.fail(error),
+      (image) => live && setLoaded({ key, url, image }),
+      (error) => live && !quiet && store.fail(error),
     )
     return () => {
       live = false
     }
-  }, [key, url])
-  return loaded?.key === key ? loaded.image : null
+  }, [key, url, quiet])
+  return loaded?.key === key ? { image: loaded.image, fresh: loaded.url === url } : null
+}
+
+/** What the canvas draws in place of a picture that is being changed. */
+interface Live {
+  object: PageObject
+  look: Shape
+  page: HTMLImageElement | null
+  picture: HTMLImageElement | null
+}
+
+const MOVED = 5
+
+export function describe(o: PageObject) {
+  if (o.type === 'drawing') return 'Drawing'
+  const kind = o.origin === 'vision' ? (o.kind === 'graphic' ? 'Graphic on a scan' : 'Photo on a scan') : o.origin === 'manual' ? 'Marked area' : 'Image'
+  const parts = [kind, o.source.width ? `${o.source.width} × ${o.source.height} px` : '', o.source.format === 'Scan' ? '' : o.source.format ?? '']
+  if (o.confidence != null) parts.push(`${Math.round(o.confidence * 100)}% sure`)
+  if (o.repeats > 1) parts.push(`used ${o.repeats} times`)
+  return parts.filter(Boolean).join(' · ')
 }
 
 export function Canvas({ onViewport }: { onViewport: (size: { w: number; h: number }) => void }) {
@@ -43,6 +67,7 @@ export function Canvas({ onViewport }: { onViewport: (size: { w: number; h: numb
   const detectFailed = useStore((s) => s.detectFailed)
   const busy = useStore((s) => s.busy)
   const reveal = useStore((s) => s.reveal)
+  const findingObjects = useStore((s) => s.findingObjects)
 
   const wrapper = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ w: 0, h: 0 })
@@ -53,7 +78,32 @@ export function Canvas({ onViewport }: { onViewport: (size: { w: number; h: numb
   const key = `${doc.id}/${page}`
   const current = usePageImage(key, imageUrl(doc.id, page, info.version))
   const original = usePageImage(`${key}/original`, compare ? imageUrl(doc.id, page, info.version, true) : null)
-  const image = compare && original ? original : current
+  const objects = useStore((s) => s.objects)
+  const mode = useStore((s) => s.mode)
+  const selected = useStore((s) => s.selected)
+  const draft = useStore((s) => s.draft)
+  const cropping = useStore((s) => s.cropping)
+  const marking = useStore((s) => s.marking)
+  const pen = useStore((s) => s.pen)
+  const [hoverObject, setHoverObject] = useState<string | null>(null)
+  const [stroke, setStroke] = useState<Point[]>([])
+  const [area, setArea] = useState<[Point, Point] | null>(null)
+
+  const object = objects.find((o) => o.id === selected && o.visible)
+  // Fetched on selection, so a drag shows the real picture from its first frame.
+  const live = object && !object.locked ? object : null
+  const without = usePageImage(`${key}/without/${live?.id}`, live && withoutUrl(doc.id, page, info.version, live.id), true)
+  const shownAsset = (live && draft?.id === live.id && draft.change.asset) || live?.asset || null
+  const source = usePageImage(
+    `${key}/source/${live?.id}/${shownAsset}`,
+    live?.type === 'image' ? sourceUrl(doc.id, { ...live, asset: shownAsset }, 1600) : null, true)
+  const held = useRef<Live | null>(null)
+  if (live && (draft?.id === live.id || cropping))
+    held.current = { object: live, look: shapeOf(live, draft), page: without?.image ?? null, picture: source?.image ?? null }
+  // After saving, the last look stays until the page itself shows the change.
+  else if (!current || current.fresh) held.current = null
+  const changing = compare ? null : held.current
+  const image = compare && original ? original.image : (changing?.page ?? current?.image)
 
   useEffect(() => {
     const element = wrapper.current!
@@ -120,14 +170,43 @@ export function Canvas({ onViewport }: { onViewport: (size: { w: number; h: numb
     let last = 1
     const gesture = (e: Event) => {
       e.preventDefault()
+      if (navigator.maxTouchPoints > 1) return // Fingers are followed below
       const g = e as Event & { scale: number; clientX: number; clientY: number }
       if (e.type === 'gesturechange') store.set({ view: zoomAt(store.get().view, at(g), g.scale / last) })
       last = g.scale
     }
+    // Two fingers zoom and pan together, whatever is under them.
+    const fingers = new Map<number, Point>()
+    const pair = () => {
+      const [a, b] = [...fingers.values()]
+      return { middle: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] as Point, gap: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1 }
+    }
+    const touch = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch') return
+      if (e.type === 'pointerdown') {
+        fingers.set(e.pointerId, at(e))
+        if (fingers.size === 2) cancelDrag()
+        return
+      }
+      if (!fingers.has(e.pointerId)) return
+      if (e.type !== 'pointermove') return void fingers.delete(e.pointerId)
+      if (fingers.size !== 2) return void fingers.set(e.pointerId, at(e))
+      const before = pair()
+      fingers.set(e.pointerId, at(e))
+      const after = pair()
+      const zoomed = zoomAt(store.get().view, before.middle, after.gap / before.gap)
+      store.set({
+        view: { ...zoomed, x: zoomed.x + after.middle[0] - before.middle[0], y: zoomed.y + after.middle[1] - before.middle[1] },
+      })
+    }
+    element.addEventListener('pointerdown', touch, true)
+    for (const name of ['pointermove', 'pointerup', 'pointercancel'] as const) window.addEventListener(name, touch, true)
     element.addEventListener('wheel', wheel, { passive: false })
     element.addEventListener('gesturestart', gesture)
     element.addEventListener('gesturechange', gesture)
     return () => {
+      element.removeEventListener('pointerdown', touch, true)
+      for (const name of ['pointermove', 'pointerup', 'pointercancel'] as const) window.removeEventListener(name, touch, true)
       element.removeEventListener('wheel', wheel)
       element.removeEventListener('gesturestart', gesture)
       element.removeEventListener('gesturechange', gesture)
@@ -171,25 +250,101 @@ export function Canvas({ onViewport }: { onViewport: (size: { w: number; h: numb
 
   // Only a still click on the bare background closes the editor; a drag does not.
   const down = useRef<Point>([0, 0])
+  const still = (e: KonvaEventObject<Event>) => {
+    const at = e.target.getStage()?.getPointerPosition()
+    return !!at && Math.hypot(at.x - down.current[0], at.y - down.current[1]) < MOVED
+  }
   const clickAway = (e: KonvaEventObject<MouseEvent | TouchEvent>) => {
     const stage = e.target.getStage()
-    const at = stage?.getPointerPosition()
-    if (e.target === stage && at && Math.hypot(at.x - down.current[0], at.y - down.current[1]) < 5) void store.commit()
+    if (!stage || !still(e)) return
+    const spot = stage.getRelativePointerPosition()
+    if (!spot) return
+    const at: Point = [spot.x, spot.y]
+    const now = store.get()
+    if (mode === 'add') return pickPicture((file) => void store.addImage(file, at))
+    // A tap can land on a picture below the text outlines' own shapes.
+    const touched = 'changedTouches' in e.evt
+    if (touched && picksObjects && !now.draft?.pending && !now.cropping && (e.target === stage || mode === 'image')) {
+      const id = pickAt(now.objects, at, now.selected)
+      if (id) return void store.selectObject(id)
+    }
+    if (e.target !== stage) return
+    if (now.draft?.pending || now.cropping) return // Finished with their own buttons
+    if (now.session) return void store.commit()
+    void store.selectObject(null)
   }
   const press = (e: KonvaEventObject<MouseEvent | TouchEvent>) => {
-    const at = e.target.getStage()?.getPointerPosition()
+    const stage = e.target.getStage()
+    const at = stage?.getPointerPosition()
     if (at) down.current = [at.x, at.y]
+    newPress()
+    if (doc.blocked || compare) return
+    if (marking) {
+      let last: [Point, Point] | null = null
+      return follow(e, {
+        move: (from, to) => setArea((last = [from, to])),
+        end() {
+          setArea(null)
+          if (!last) return
+          const [[ax, ay], [bx, by]] = last
+          const [x0, x1, y0, y1] = [Math.min(ax, bx), Math.max(ax, bx), Math.min(ay, by), Math.max(ay, by)]
+          void store.markRegion([[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
+        },
+        cancel: () => setArea(null),
+      })
+    }
+    if (mode === 'draw') {
+      const line: Point[] = []
+      return follow(e, {
+        move(from, to) {
+          if (!line.length) line.push(from)
+          const last = line[line.length - 1]
+          if (line.length < 5000 && Math.hypot(to[0] - last[0], to[1] - last[1]) * store.get().view.scale > 1.5) line.push(to)
+          setStroke([...line])
+        },
+        end: () => void (line.length ? store.addDrawing(line) : Promise.resolve()).then(() => setStroke([])),
+        cancel: () => setStroke([]),
+      })
+    }
+    // One finger on anything that is not selected pans the page.
+    if ('touches' in e.evt && e.evt.touches.length === 1) {
+      const start = store.get().view
+      const first = e.evt.touches[0]
+      const [x, y] = [first.clientX, first.clientY]
+      follow(e, {
+        move: (_from, _to, event) =>
+          store.set({ view: { ...store.get().view, x: start.x + event.clientX - x, y: start.y + event.clientY - y } }),
+      })
+    }
   }
 
   const items = useMemo(
     () => shownRegions(regions, doc.edits.filter((e) => e.page === page), level),
     [regions, doc.edits, page, level],
   )
-  const pick = useCallback((id: string, at: Point | undefined) => void store.select(id, at), [])
+  const pick = useCallback((id: string, at: Point | undefined) => {
+    const now = store.get()
+    if (now.draft?.pending || now.cropping) return
+    void store.select(id, at)
+  }, [])
+  const picksObjects = (mode === 'select' || mode === 'image') && !marking && !doc.blocked && !doc.restricted
+  const picksText = mode === 'select' || mode === 'text'
+  const pressObject = useCallback((e: KonvaEventObject<MouseEvent | TouchEvent>, o: PageObject) => {
+    const now = store.get()
+    if (now.draft?.pending || now.cropping || o.locked) return
+    const at = e.target.getStage()?.getRelativePointerPosition()
+    const id = (at && pickAt(now.objects, [at.x, at.y], null)) ?? o.id
+    void store.selectObject(id)
+    // Selecting and moving can be one gesture.
+    dragObject(e, id, now.objects.filter((v) => v.visible && v.id !== id).map((v) => v.quad), true)
+  }, [])
+  const others = useMemo(
+    () => objects.filter((o) => o.visible && o.id !== selected).map((o) => o.quad), [objects, selected])
+  const hoveredObject = objects.find((o) => o.id === hoverObject)
   const hovered = items.find((i) => i.region.id === hover)
 
   return (
-    <div className="canvas" data-testid="stage" ref={wrapper}>
+    <div className={`canvas ${mode}${marking ? ' marking' : ''}`} data-testid="stage" ref={wrapper}>
       <Stage
         width={size.w}
         height={size.h}
@@ -212,6 +367,8 @@ export function Canvas({ onViewport }: { onViewport: (size: { w: number; h: numb
               perfectDrawEnabled={false}
             />
           )}
+          {changing?.picture && <Picture image={changing.picture} look={changing.look} ghost={cropping} />}
+          {changing && <Stroke object={changing.object} look={changing.look} />}
           {patch && !compare && (
             <KonvaImage
               image={patch.image}
@@ -223,7 +380,17 @@ export function Canvas({ onViewport }: { onViewport: (size: { w: number; h: numb
           )}
         </Layer>
         <Layer visible={!compare && !doc.blocked}>
-          {items.map((item) => {
+          {picksObjects && objects.map((o) => o.visible && o.id !== selected && (
+            <ObjectShape
+              key={o.id}
+              object={o}
+              hovered={hoverObject === o.id}
+              outlined={mode === 'image'}
+              onHover={setHoverObject}
+              onPress={pressObject}
+            />
+          ))}
+          {picksText && items.map((item) => {
             const selected = session?.region.id === item.region.id
             // While editing, the outline follows the box being edited.
             const shown = selected ? { ...item, quad: session.quad } : item
@@ -241,21 +408,43 @@ export function Canvas({ onViewport }: { onViewport: (size: { w: number; h: numb
             )
           })}
           {session && adjust && <Handles quad={session.quad} />}
+          {object && <ObjectHandles object={object} others={others} />}
+          <Guides />
+          {stroke.length > 0 && (
+            <Line
+              points={stroke.flat()} stroke={pen.color} strokeWidth={pen.width / info.scale} opacity={pen.opacity}
+              lineCap="round" lineJoin="round" listening={false}
+            />
+          )}
+          {area && (
+            <Rect
+              x={Math.min(area[0][0], area[1][0])} y={Math.min(area[0][1], area[1][1])}
+              width={Math.abs(area[1][0] - area[0][0])} height={Math.abs(area[1][1] - area[0][1])}
+              stroke="#0b84d8" fill="#0b84d822" strokeWidth={2} strokeScaleEnabled={false} listening={false}
+            />
+          )}
         </Layer>
       </Stage>
 
       {session && <InlineEditor key={session.region.id} session={session} view={view} hidden={compare} />}
-      {space && <div className="pan-surface" onPointerDown={pan} />}
+      {object && !compare && <ObjectToolbar object={object} view={view} size={size} />}
+      {(space || mode === 'pan') && <div className="pan-surface" onPointerDown={pan} />}
 
-      {(detecting || busy || !current) && (
+      {(detecting || findingObjects || busy || !current) && (
         <div className="progress" role="status">
           <span className="spinner" aria-hidden="true" />
-          {busy ?? (detecting ? 'Finding text…' : 'Loading page…')}
+          {busy ?? (!current ? 'Loading page…' : detecting ? 'Finding text…' : 'Finding images…')}
         </div>
       )}
       {detectFailed && !detecting && (
         <div className="progress">
           Could not find text on this page. <button onClick={() => void store.detect()}>Try again</button>
+        </div>
+      )}
+      {!hovered && hoveredObject && (
+        <div className="status-line" role="tooltip">
+          <span>{describe(hoveredObject)}</span>
+          {hoveredObject.locked && <small>{hoveredObject.locked}</small>}
         </div>
       )}
       {hovered && (

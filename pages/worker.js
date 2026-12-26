@@ -1,7 +1,7 @@
 // Runs the Python image engine and text recognition in the browser for the static site.
 const PYODIDE = 'https://cdn.jsdelivr.net/pyodide/v0.29.0/full/'
 const ORT = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/'
-const PACKAGES = ['lzma', 'fastapi', 'numpy', 'opencv-python', 'fonttools', 'pillow', 'pymupdf']
+const PACKAGES = ['lzma', 'fastapi', 'numpy', 'opencv-python', 'fonttools', 'pillow', 'pillow-heif', 'pymupdf']
 const DOCUMENTS = '/home/pyodide/.data/documents'
 const query = self.location.search
 

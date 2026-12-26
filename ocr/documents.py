@@ -18,6 +18,7 @@ import pymupdf as pdf
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 import service
+from objects.pages import Objects
 
 from . import geometry as geo
 from . import layout, paint, registry, sensitive
@@ -42,6 +43,10 @@ class Blocked(ValueError):
 
 class Missing(ValueError):
     pass
+
+
+class NeedsPassword(ValueError):
+    """The PDF is locked and no working password was given."""
 
 
 class Cache:
@@ -89,11 +94,12 @@ def png(image):
 class Document:
     def __init__(self, folder, meta):
         self.folder, self.meta, self.lock = folder, meta, threading.RLock()
+        self.objects = Objects(self, object_cache, list_cache)
 
     # Creation -------------------------------------------------------------------------------
 
     @classmethod
-    def create(cls, root, data, name):
+    def create(cls, root, data, name, password=None):
         if not data:
             raise ValueError("This file is empty.")
         if len(data) > MAX_BYTES:
@@ -107,7 +113,7 @@ class Document:
                     snapshots=[dict(label="Opened", time=now(), page=0, revision=0, edits={})])
         try:
             if data[:1024].lstrip().startswith(b"%PDF-"):
-                cls._from_pdf(folder, meta, data)
+                cls._from_pdf(folder, meta, data, password)
             else:
                 cls._from_image(folder, meta, data)
             doc = cls(folder, meta)
@@ -153,16 +159,29 @@ class Document:
         if alpha is not None:
             alpha.save(folder / "alpha.png")
         write(folder / "p0.png", png(np.asarray(image.convert("RGB"))))
+        write(folder / "source.bin", data)
         meta["pages"] = [dict(width=image.width, height=image.height, mode="image", dpi=dpi)]
 
     @staticmethod
-    def _from_pdf(folder, meta, data):
+    def _from_pdf(folder, meta, data, password=None):
         try:
             doc = pdf.open(stream=data, filetype="pdf")
         except Exception:
             raise ValueError("This PDF is damaged.") from None
         if doc.needs_pass:
-            raise ValueError("This PDF has a password. Remove it first.")
+            if not password:
+                raise NeedsPassword("This PDF needs a password.")
+            if not doc.authenticate(password):
+                raise NeedsPassword("That password does not open this PDF.")
+        if doc.metadata.get("encryption") or doc.is_encrypted:
+            if doc.permissions & pdf.PDF_PERM_MODIFY:
+                write(folder / "source.bin", data)
+                data = doc.tobytes(encryption=pdf.PDF_ENCRYPT_NONE)
+                doc = pdf.open(stream=data, filetype="pdf")
+            elif password:
+                raise ValueError("This password only allows reading. Use the owner password to edit.")
+            else:
+                meta["restricted"] = True      # Opens, but its pictures can not be changed
         if not 0 < len(doc) <= MAX_PAGES:
             raise ValueError(f"Choose a PDF with 1 to {MAX_PAGES} pages.")
         for page in doc:
@@ -206,6 +225,8 @@ class Document:
 
     def version(self, n):
         state = [self.page(n)["mode"], self.edits(n)]
+        if self.objects.edits(n):
+            state.append(self.objects.edits(n))
         if self.page(n)["mode"] == "exact":
             state.append(self.snapshot["revision"])
         return hashlib.sha1(json.dumps(state, sort_keys=True).encode()).hexdigest()[:12]
@@ -214,9 +235,12 @@ class Document:
         m = self.meta
         return dict(
             id=m["id"], name=m["name"], kind=m["kind"], blocked=m["blocked"],
+            restricted=m.get("restricted", False),
             pages=[dict(index=i, width=p["width"], height=p["height"], mode=p["mode"],
-                        version=self.version(i)) for i, p in enumerate(m["pages"])],
+                        scale=self.objects.scale(i), version=self.version(i)) for i, p in enumerate(m["pages"])],
             edits=self.edits(), cursor=m["cursor"],
+            objects=[dict(id=e["id"], page=e["page"], type=e["type"])
+                     for e in self.objects.edits().values()],
             history=[{k: s[k] for k in ("label", "time", "page")} for s in m["snapshots"]],
             can_undo=m["cursor"] > 0, can_redo=m["cursor"] + 1 < len(m["snapshots"]))
 
@@ -269,11 +293,14 @@ class Document:
             return found
 
     def _exact_regions(self, n):
-        view = service.view(self.pdf_bytes(), n)
+        revision = self.snapshot["revision"]
+        spans, _, width, height = cache.get(
+            (self.meta["id"], "spans", n, revision),
+            lambda: service.spans(self.pdf_bytes(revision), n))
         info = self.page(n)
-        sx, sy = info["width"] / view["width"], info["height"] / view["height"]
+        sx, sy = info["width"] / width, info["height"] / height
         found = []
-        for span in view["spans"]:
+        for span in spans:
             x0, y0, x1, y1 = span["box"]
             quad = [[x0*sx, y0*sy], [x1*sx, y0*sy], [x1*sx, y1*sy], [x0*sx, y1*sy]]
             found.append(dict(id=f"x{span['id']}", level="line", text=span["text"], quad=quad,
@@ -371,16 +398,21 @@ class Document:
     def _on_page(self, n):
         return {e["region_id"]: e for e in self.edits(n)}
 
-    def _compose(self, n, skip=None):
+    def _compose(self, n, skip=None, without=None):
         edits = [e for e in self.edits(n) if e["region_id"] != skip]
-        if not edits:
+        moved = self.objects.edits(n)
+        if not edits and not moved and without is None:
             return self.original(n)
-        key = hashlib.sha1(json.dumps(edits, sort_keys=True).encode()).hexdigest()
+        key = hashlib.sha1(json.dumps([edits, moved, without],
+                                      sort_keys=True).encode()).hexdigest()
 
         def make():
             image = self.original(n)
+            out = self.objects.pixels(n, image, without).copy()
+            if not edits:
+                out.setflags(write=False)
+                return out
             _, avoid = self._measured(n)
-            out = image.copy()
             for edit in edits:
                 done = paint.paint(image, self.model(n, edit["region_id"]), edit["text"],
                                    np.array(edit["quad"]), Style(**edit["style"]), avoid, out)
@@ -391,14 +423,17 @@ class Document:
             return out
         return pixel_cache.get((self.meta["id"], "page", n, key), make)
 
-    def current(self, n):
-        """The page as edited."""
+    def current(self, n, without=None):
+        """The page as edited, optionally with one picture left out."""
         with self.lock:
             if self.page(n)["mode"] == "exact":
                 revision = self.snapshot["revision"]
-                return pixel_cache.get((self.meta["id"], "exact", n, revision),
-                                       lambda: self._render(n, revision))
-            return self._compose(n)
+                state = json.dumps([self.objects.edits(n), without], sort_keys=True)
+                return pixel_cache.get(
+                    (self.meta["id"], "exact", n, revision, state),
+                    lambda: self.objects.pixels(n, None, without)
+                    if self.objects.edits(n) or without else self._render(n, revision))
+            return self._compose(n, without=without)
 
     def preview(self, n, rid, text, quad, style):
         with self.lock:
@@ -429,7 +464,8 @@ class Document:
         m["snapshots"].append(dict(
             label=label, time=now(), page=n,
             revision=last["revision"] if revision is None else revision,
-            edits=dict(last["edits"]) if edits is None else edits))
+            edits=dict(last["edits"]) if edits is None else edits,
+            objects=last.get("objects", {})))
         if len(m["snapshots"]) > MAX_HISTORY:  # Keep "Opened" as the first entry
             del m["snapshots"][1]
         m["cursor"] = len(m["snapshots"]) - 1
@@ -505,6 +541,8 @@ def _label(old, new):
 
 
 cache = Cache(80)                              # Measurements and region models
+object_cache = Cache(60)                       # Parsed PDFs and thumbnails
+list_cache = Cache(5000)                       # Which pictures each page draws
 pixel_cache = Cache(12)                        # Full pages
 
 
@@ -513,8 +551,8 @@ class Store:
         self.root = root or DATA / "documents"
         self.open, self.lock = {}, threading.Lock()
 
-    def create(self, data, name):
-        doc = Document.create(self.root, data, name)
+    def create(self, data, name, password=None):
+        doc = Document.create(self.root, data, name, password)
         with self.lock:
             self.open[doc.meta["id"]] = doc
         return doc
@@ -546,8 +584,8 @@ class Store:
         with doc.lock, self.lock:
             shutil.rmtree(doc.folder)
             self.open.pop(doc_id, None)
-        cache.drop(doc_id)
-        pixel_cache.drop(doc_id)
+        for store in (cache, pixel_cache, object_cache, list_cache):
+            store.drop(doc_id)
 
 
 store = Store()

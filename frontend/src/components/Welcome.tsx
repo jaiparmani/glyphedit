@@ -32,8 +32,8 @@ export function Welcome({ choose }: { choose: () => void }) {
       <div className="welcome-inner">
         <div className="drop">
           <div className="sheet" aria-hidden="true"><em>Aa</em></div>
-          <h1>Edit printed text so it still looks printed.</h1>
-          <p>Drop a newspaper, magazine or poster scan here: PNG, JPEG, WebP or PDF.</p>
+          <h1>Edit the text and images in scans and PDFs.</h1>
+          <p>Drop a PDF or a scan here: PDF, PNG, JPEG, WebP. Printed text keeps its look, and images can be swapped, moved and resized.</p>
           <button className="primary" onClick={choose} disabled={!!busy}>Choose file</button>
           {busy && <p role="status" className="working">{busy}</p>}
         </div>

@@ -1,7 +1,7 @@
 import { address } from '../backend'
 
 const cache = new Map<string, Promise<HTMLImageElement>>()
-const KEEP = 4
+const KEEP = 6
 
 async function decode(path: string): Promise<HTMLImageElement> {
   const { url, release } = await address(path)

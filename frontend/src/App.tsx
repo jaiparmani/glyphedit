@@ -1,18 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Canvas } from './components/Canvas'
 import { ExportDialog } from './components/ExportDialog'
+import { ModeBar } from './components/ModeBar'
+import { PasswordDialog } from './components/PasswordDialog'
+import { ThemeButton } from './components/ThemeButton'
 import { Inspector } from './components/Inspector'
+import { PreviewDialog } from './components/PreviewDialog'
 import { Toolbar } from './components/Toolbar'
 import { Welcome } from './components/Welcome'
-import { hashDocument, store, useStore } from './state/store'
+import { toPage } from './geometry'
+import { isPicture } from './state/files'
+import { handleKey, handlePaste, inField } from './state/keys'
+import { isDirty } from './state/session'
+import { pickAt } from './state/objects'
+import { hashDocument, hashPage, store, useStore } from './state/store'
 
 export function App() {
   const doc = useStore((s) => s.doc)
   const error = useStore((s) => s.error)
   const busy = useStore((s) => s.busy)
+  const unsaved = useStore((s) => !!s.draft || (!!s.session && isDirty(s.session)))
   const input = useRef<HTMLInputElement>(null)
   const [viewport, setViewport] = useState({ w: 0, h: 0 })
   const [exporting, setExporting] = useState(false)
+  const [previewing, setPreviewing] = useState(false)
   const [dragging, setDragging] = useState(false)
   const choose = useCallback(() => input.current?.click(), [])
 
@@ -20,7 +31,7 @@ export function App() {
   useEffect(() => {
     const restore = () => {
       const id = hashDocument(location.hash)
-      if (id && store.get().doc?.id !== id) void store.openId(id)
+      if (id && store.get().doc?.id !== id) void store.openId(id, hashPage(location.hash))
     }
     restore()
     window.addEventListener('hashchange', restore)
@@ -40,7 +51,18 @@ export function App() {
       e.preventDefault()
       setDragging(false)
       const file = e.dataTransfer?.files[0]
-      if (file) void store.openFile(file)
+      if (!file) return
+      const { doc, view, draft, objects } = store.get()
+      const stage = document.querySelector('.canvas')
+      // A picture dropped on the page is used there; anything else is opened.
+      if (!doc || doc.blocked || doc.restricted || !isPicture(file) || !(e.target instanceof Node && stage?.contains(e.target)))
+        return void store.openFile(file)
+      const box = stage.getBoundingClientRect()
+      const at = toPage(view, [e.clientX - box.left, e.clientY - box.top])
+      const id = pickAt(objects.filter((o) => o.type === 'image' && !o.locked), at, null)
+      if (!id) return void store.addImage(file, at)
+      if (draft?.pending) store.cancelDraft()
+      void store.selectObject(id).then(() => store.tryReplacement(file))
     }
     window.addEventListener('dragover', over)
     window.addEventListener('dragleave', leave)
@@ -54,23 +76,19 @@ export function App() {
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement
       // Text fields keep their own undo and Escape.
-      if (e.isComposing || target.closest('textarea, input[type="text"], input[type="search"], input[type="number"], dialog'))
-        return
-      if (e.key === 'Escape' && store.get().session) return store.cancel()
-      if (!(e.metaKey || e.ctrlKey)) return
-      const letter = e.key.toLowerCase()
-      if (letter === 'z') {
-        e.preventDefault()
-        void (e.shiftKey ? store.redo() : store.undo())
-      } else if (letter === 'y' && e.ctrlKey) {
-        e.preventDefault()
-        void store.redo()
-      }
+      if (e.isComposing || inField(e.target)) return
+      if (handleKey(e)) e.preventDefault()
     }
+    const paste = (e: ClipboardEvent) => {
+      if (!inField(e.target) && handlePaste(e)) e.preventDefault()
+    }
+    window.addEventListener('paste', paste)
     window.addEventListener('keydown', key)
-    return () => window.removeEventListener('keydown', key)
+    return () => {
+      window.removeEventListener('keydown', key)
+      window.removeEventListener('paste', paste)
+    }
   }, [])
 
   return (
@@ -80,6 +98,8 @@ export function App() {
           <i aria-hidden="true">G</i> GlyphEdit
         </button>
         <span className="name">{doc?.name ?? 'No document'}</span>
+        {doc && <small className="saved" role="status" data-testid="saved">{busy ? 'Working…' : unsaved ? 'Not saved yet' : 'All changes saved'}</small>}
+        <ThemeButton />
         <input
           ref={input}
           data-testid="file-input"
@@ -92,14 +112,22 @@ export function App() {
             if (file) void store.openFile(file)
           }}
         />
-        <button onClick={choose} disabled={!!busy}>Open file</button>
+        <button onClick={choose} disabled={!!busy}>Open<span className="roomy"> file</span></button>
+        <button
+          data-testid="preview-open"
+          disabled={!doc || !!busy}
+          title="See the finished pages"
+          onClick={() => void store.finish().then((saved) => saved && setPreviewing(true))}
+        >
+          Preview
+        </button>
         <button
           className="primary"
           data-testid="export-open"
           disabled={!doc || !!busy}
-          onClick={() => void store.commit().then((saved) => saved && setExporting(true))}
+          onClick={() => void store.finish().then((saved) => saved && setExporting(true))}
         >
-          Export ↓
+          Export<span className="roomy"> ↓</span>
         </button>
       </header>
 
@@ -111,11 +139,13 @@ export function App() {
           </div>
         )}
       </div>
+      {doc?.restricted && <div className="blocked" role="status"><b>View only.</b> The owner of this PDF does not allow changes. Open it with the owner password to edit.</div>}
       {doc?.blocked && <div className="blocked" role="alert"><b>Editing is turned off for this document.</b> {doc.blocked}</div>}
 
       {doc ? (
         <main>
           <div className="workspace">
+            <ModeBar />
             <Toolbar viewport={viewport} />
             <Canvas onViewport={setViewport} />
           </div>
@@ -125,7 +155,17 @@ export function App() {
         <Welcome choose={choose} />
       )}
       {doc && exporting && <ExportDialog onClose={() => setExporting(false)} />}
-      {dragging && <div className="drop-hint" aria-hidden="true">Drop to open</div>}
+      {doc && previewing && (
+        <PreviewDialog
+          onClose={() => setPreviewing(false)}
+          onExport={() => {
+            setPreviewing(false)
+            setExporting(true)
+          }}
+        />
+      )}
+      <PasswordDialog />
+      {dragging && <div className="drop-hint" aria-hidden="true">{doc ? 'Drop an image to use it here, or a PDF to open it' : 'Drop to open'}</div>}
     </div>
   )
 }

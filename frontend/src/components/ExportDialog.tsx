@@ -74,7 +74,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
       <label className="check">
         <input type="checkbox" checked={label} onChange={(e) => setLabel(e.target.checked)} />
         <span>
-          Add a small “edited” label to the image
+          Add a small “edited” label to changed pages
           <small>A record of what changed is always embedded in the file either way.</small>
         </span>
       </label>

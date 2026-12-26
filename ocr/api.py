@@ -2,14 +2,17 @@
 from typing import Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Request, UploadFile
+import numpy as np
+from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from objects import assets
+
 from . import registry, samples
 from .catalog import catalog
-from .documents import MAX_BYTES, Blocked, Conflict, Missing, png, store
-from .export import export, provenance
+from .documents import MAX_BYTES, Blocked, Conflict, Missing, NeedsPassword, png, store
+from .export import export, final, provenance
 
 router = APIRouter(prefix="/api")
 
@@ -43,6 +46,34 @@ class EditIn(BaseModel):
                 self.style.model_dump() if self.style else None)
 
 
+Quad = tuple[Point, Point, Point, Point]
+
+
+class ObjectIn(BaseModel):
+    """Changes to one picture or drawing. Fields left out stay as they are."""
+    quad: Quad | None = None
+    crop: tuple[float, float, float, float] | None = None
+    fit: Literal["contain", "cover", "stretch", "original", "custom"] | None = None
+    flip_h: bool | None = None
+    flip_v: bool | None = None
+    opacity: float | None = Field(None, ge=0, le=1)
+    hidden: bool | None = None
+    asset: str | None = Field(None, pattern=r"^[0-9a-f]{16}$")
+    scope: Literal["one", "all"] = "one"
+
+
+class NewObjectIn(BaseModel):
+    kind: Literal["image", "drawing", "copy", "region"]
+    quad: Quad | None = None
+    asset: str | None = Field(None, pattern=r"^[0-9a-f]{16}$")
+    fit: Literal["contain", "cover", "stretch", "original"] = "contain"
+    copy_of: tuple[int, str] | None = None
+    points: list[Point] | None = Field(None, max_length=5000)
+    color: str = Field("#111111", pattern=r"^#[0-9a-fA-F]{6}$")
+    width: float = Field(3, ge=.2, le=500)
+    opacity: float = Field(1, ge=.05, le=1)
+
+
 class ExportIn(BaseModel):
     format: Literal["png", "jpeg", "pdf"]
     page: int = Field(0, ge=0)
@@ -52,7 +83,7 @@ class ExportIn(BaseModel):
 
 def install(app):
     """Attach the routes and turn domain errors into JSON answers."""
-    codes = {Missing: 404, Conflict: 409, Blocked: 403, ValueError: 422}
+    codes = {NeedsPassword: 401, Missing: 404, Conflict: 409, Blocked: 403, ValueError: 422}
     for kind, code in codes.items():
         app.add_exception_handler(kind, lambda _, exc, code=code: JSONResponse(
             {"detail": str(exc)}, status_code=code))
@@ -82,9 +113,9 @@ def list_documents():
 
 
 @router.post("/documents")
-def upload(request: Request, file: UploadFile = File()):
+def upload(request: Request, file: UploadFile = File(), password: str | None = Form(None)):
     data = file.file.read(MAX_BYTES + 1)
-    return store.create(data, file.filename).public()
+    return store.create(data, file.filename, password).public()
 
 
 @router.get("/documents/{doc_id}")
@@ -99,9 +130,118 @@ def delete_document(doc_id: str):
 
 
 @router.get("/documents/{doc_id}/pages/{n}/image")
-def page_image(doc_id: str, n: int, original: bool = False):
+def page_image(doc_id: str, n: int, original: bool = False, without: str | None = None,
+               label: bool = False):
+    """The page as edited. `without` leaves one picture out, for moving it on screen.
+    `label` adds the visible note an export would add."""
     doc = store.get(doc_id)
-    return Response(png(doc.original(n) if original else doc.current(n)), media_type="image/png")
+    if label and not original:
+        with doc.lock:
+            return Response(png(np.asarray(final(doc, n, True))), media_type="image/png")
+    return Response(png(doc.original(n) if original else doc.current(n, without)),
+                    media_type="image/png")
+
+
+# Pictures and drawings --------------------------------------------------------------------
+
+def _changed(doc, n, oid=None):
+    return dict(doc=doc.public(), id=oid,
+                objects=[o.public() for o in doc.objects.count(doc.objects.list(n))])
+
+
+def _picture(image):
+    return Response(assets.png(image), media_type="image/png",
+                    headers={"Cache-Control": "private, max-age=3600"})
+
+
+def _file(data, name):
+    kinds = dict(png="image/png", jpg="image/jpeg", webp="image/webp", heic="image/heic",
+                 jp2="image/jp2", zip="application/zip")
+    return Response(data, media_type=kinds.get(name.rsplit(".", 1)[-1], "application/octet-stream"),
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+
+
+@router.get("/documents/{doc_id}/pages/{n}/objects")
+def list_objects(doc_id: str, n: int, every: bool = False):
+    """Pictures and drawings on a page. `every` adds text, vector art, notes and the page."""
+    doc = store.get(doc_id)
+    with doc.lock:
+        found = doc.objects.count(doc.objects.list(n))
+        return [o.public() for o in (doc.objects.others(n) + found if every else found)]
+
+
+@router.post("/documents/{doc_id}/pages/{n}/objects")
+def add_object(doc_id: str, n: int, new: NewObjectIn):
+    doc = store.get(doc_id)
+    with doc.lock:
+        oid = doc.objects.add(n, new.kind, new.quad, new.asset, new.copy_of, new.points,
+                              new.color, new.width, new.opacity, new.fit)
+        return _changed(doc, n, oid)
+
+
+@router.put("/documents/{doc_id}/pages/{n}/objects/{oid}")
+def edit_object(doc_id: str, n: int, oid: str, change: ObjectIn):
+    doc = store.get(doc_id)
+    with doc.lock:
+        doc.objects.edit(n, oid, change.model_dump(exclude={"scope"}, exclude_none=True),
+                         change.scope == "all")
+        return _changed(doc, n, oid)
+
+
+@router.delete("/documents/{doc_id}/pages/{n}/objects/{oid}")
+def reset_object(doc_id: str, n: int, oid: str):
+    """Take back all changes to one object. Added objects and marked areas go away."""
+    doc = store.get(doc_id)
+    with doc.lock:
+        doc.objects.reset(n, oid)
+        return _changed(doc, n)
+
+
+@router.get("/documents/{doc_id}/pages/{n}/objects/{oid}/source")
+def object_source(doc_id: str, n: int, oid: str, size: int = Query(1600, ge=16, le=6000)):
+    doc = store.get(doc_id)
+    with doc.lock:
+        return _picture(doc.objects.picture(n, oid, size))
+
+
+@router.get("/documents/{doc_id}/pages/{n}/objects/{oid}/extract")
+def extract_object(doc_id: str, n: int, oid: str):
+    doc = store.get(doc_id)
+    with doc.lock:
+        return _file(*doc.objects.extract(n, oid))
+
+
+@router.get("/documents/{doc_id}/images")
+def list_images(doc_id: str):
+    """Every picture known so far. `pending` lists pages not yet searched for scanned ones."""
+    doc = store.get(doc_id)
+    with doc.lock:
+        return dict(images=[o.public() for o in doc.objects.everywhere()],
+                    pending=doc.objects.pending())
+
+
+@router.get("/documents/{doc_id}/images.zip")
+def zip_images(doc_id: str):
+    doc = store.get(doc_id)
+    with doc.lock:
+        return _file(doc.objects.archive(), doc.meta["name"].rsplit(".", 1)[0] + "-images.zip")
+
+
+@router.post("/documents/{doc_id}/assets")
+def add_asset(doc_id: str, file: UploadFile = File()):
+    """Store a replacement picture with the document, before it is used."""
+    doc = store.get(doc_id)
+    data = file.file.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise ValueError(f"Choose a picture under {MAX_BYTES // 1000000} MB.")
+    return assets.save(doc.objects.assets, data, file.filename)
+
+
+@router.get("/documents/{doc_id}/assets/{key}")
+def show_asset(doc_id: str, key: str, size: int = Query(1600, ge=16, le=6000)):
+    image = assets.picture(store.get(doc_id).objects.assets, key).copy()
+    image.thumbnail((size, size))
+    return _picture(image)
 
 
 @router.post("/documents/{doc_id}/pages/{n}/detect")

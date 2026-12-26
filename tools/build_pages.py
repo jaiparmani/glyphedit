@@ -21,7 +21,8 @@ STAMP = (2025, 1, 1, 0, 0, 0)                  # Equal content gives equal files
 
 def pack_code(target):
     files = [ROOT / n for n in ("engine.py", "scan.py", "rebuild.py", "service.py")]
-    files += sorted((ROOT / "ocr").rglob("*.py"))
+    for package in ("ocr", "objects"):
+        files += sorted((ROOT / package).rglob("*.py"))
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as pack:
         def add(name, data):
             pack.writestr(zipfile.ZipInfo(name, STAMP), data, zipfile.ZIP_DEFLATED)

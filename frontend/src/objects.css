@@ -1,0 +1,67 @@
+/* Modes, the bar beside a selected object, and the phone layout. */
+.saved { color: var(--muted); white-space: nowrap; }
+.name { margin-left: auto; }
+.saved { margin-right: auto; }
+.modes { display: flex; justify-content: center; gap: 2px; padding: 6px 8px 0; background: var(--surface); }
+.modes button { border-color: transparent; padding: 7px 14px; border-radius: 8px; white-space: nowrap; }
+.modes button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-strong); border-color: var(--accent-border); }
+
+.canvas.draw, .canvas.marking, .canvas.add { cursor: crosshair; }
+.canvas { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.canvas textarea { -webkit-user-select: text; user-select: text; }
+
+.object-bar { position: absolute; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px;
+  width: max-content; max-width: calc(100% - 16px); background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 8px 26px var(--shadow); }
+.object-bar button, .object-bar select { padding: 6px 10px; }
+.object-bar button:not(.primary) { border-color: transparent; }
+.object-bar .why { padding: 4px 8px; color: var(--muted); }
+.object-bar .numbers { padding: 0 8px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.opacity { display: flex; align-items: center; gap: 8px; padding: 0 6px; }
+.opacity span { min-width: 40px; text-align: right; font-variant-numeric: tabular-nums; }
+.opacity input { flex: 1; min-width: 110px; accent-color: var(--accent); }
+
+.tabs { display: flex; padding: 3px; }
+.tabs button { flex: 1; padding: 6px; border-color: transparent; background: transparent; }
+.tabs button[aria-pressed="true"] { background: var(--raised); box-shadow: 0 1px 4px var(--shadow-small); color: var(--accent-strong); }
+.with-unit { display: flex; align-items: end; justify-content: space-between; }
+.with-unit select { padding: 3px 6px; }
+.align { flex-wrap: wrap; }
+.align button { flex: 1 0 30%; }
+.field select { width: 100%; font-size: 14px; }
+.field input[type="range"] { padding: 0; accent-color: var(--accent); }
+.hint.low { color: var(--low); }
+.shortcuts { margin: 8px 0; }
+.shortcuts div { display: grid; grid-template-columns: 96px 1fr; gap: 8px; padding: 3px 0; }
+.shortcuts dt { font-weight: 600; }
+.shortcuts dd { margin: 0; color: var(--muted); }
+
+/* Large enough for a finger. */
+@media (pointer: coarse) {
+  button, select, .field input { min-height: 44px; }
+  .toolbar button, .modes button, .object-bar button { min-width: 44px; }
+  /* Smaller text makes iPhones zoom the page when a field is tapped. */
+  input, select, textarea:not(.inline) { font-size: 16px !important; }
+}
+
+@media (max-width: 720px) {
+  .app { height: 100dvh; min-height: 0; }
+  header { padding: 8px max(10px, env(safe-area-inset-left)); gap: 6px; }
+  header .brand { font-size: 0; gap: 0; }
+  header .name { visibility: visible; font-size: 13px; }
+  header .saved { display: none; }
+  main { display: flex; flex-direction: column; }
+  .workspace { flex: 1; height: auto; min-height: 0; }
+  .modes, .toolbar { justify-content: flex-start; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .modes::-webkit-scrollbar, .toolbar::-webkit-scrollbar { display: none; }
+  .modes { order: 3; padding: 4px 8px; border-top: 1px solid var(--border); }
+  .toolbar { padding: 4px 8px; gap: 10px; }
+  .toolbar > *, .toolbar button, .modes button { flex: none; white-space: nowrap; }
+  .object-bar.docked { left: 0; right: 0; bottom: 0; width: auto; max-width: none; flex-wrap: nowrap; overflow-x: auto; border-radius: 12px 12px 0 0; }
+  .object-bar.docked > * { flex: none; }
+  .object-bar.docked .numbers { order: -1; }
+  .status-line { display: none; }
+  aside { flex: none; max-height: 48dvh; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); gap: 12px; border-left: 0; }
+  aside:not(.open) > :not(.tabs) { display: none; }
+}
+.object-bar .icon { display: inline-block; font-size: 20px; line-height: 1; vertical-align: -2px; }

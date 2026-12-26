@@ -1,6 +1,7 @@
 import { memo } from 'react'
 import { Circle, Group, Line } from 'react-konva'
 import type { KonvaEventObject } from 'konva/lib/Node'
+import { panned } from '../state/drag'
 import type { Shown } from '../state/regions'
 import type { Point } from '../types'
 
@@ -26,6 +27,7 @@ export const RegionShape = memo(function RegionShape({ item, hovered, selected, 
   const visible = outlines || selected || hovered
   const pick = (e: KonvaEventObject<Event>) => {
     const at = e.target.getStage()?.getRelativePointerPosition()
+    if (panned()) return
     onPick(region.id, at ? [at.x, at.y] : undefined)
   }
   return (

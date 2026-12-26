@@ -1,7 +1,11 @@
+import { useEffect, useState } from 'react'
 import { quadSize } from '../geometry'
 import { isDirty, type Session } from '../state/session'
+import { SHORTCUTS } from '../state/keys'
 import { store, useStore } from '../state/store'
 import { FontPicker, Matches } from './FontPanel'
+import { ImagesPanel } from './ImagesPanel'
+import { ModePanel, ObjectPanel } from './ObjectPanel'
 import { RegionList } from './RegionList'
 import { StylePanel } from './StylePanel'
 
@@ -102,10 +106,35 @@ function History() {
 
 export function Inspector() {
   const session = useStore((s) => s.session)
+  const tab = useStore((s) => s.tab)
+  const mode = useStore((s) => s.mode)
+  const object = useStore((s) => s.objects.find((o) => o.id === s.selected && o.visible))
+  // On phones the panel is a sheet that stays out of the way until wanted.
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (session) setOpen(true)
+  }, [session?.region.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  const show = (next: 'edit' | 'images') => {
+    setOpen(tab !== next || !open)
+    store.setTab(next)
+  }
   return (
-    <aside aria-label="Text inspector">
-      {session ? <Selected key={session.region.id} session={session} /> : <RegionList />}
+    <aside aria-label="Details" className={open ? 'open' : ''}>
+      <div className="tabs segmented" role="group" aria-label="Panel">
+        <button aria-pressed={tab === 'edit'} onClick={() => show('edit')}>Edit</button>
+        <button aria-pressed={tab === 'images'} data-testid="tab-images" onClick={() => show('images')}>Images</button>
+      </div>
+      {tab === 'images' ? <ImagesPanel />
+        : session ? <Selected key={session.region.id} session={session} />
+        : object ? <ObjectPanel key={object.id} object={object} />
+        : mode === 'select' || mode === 'text' ? <RegionList /> : <ModePanel />}
       <History />
+      <details>
+        <summary>Keyboard shortcuts</summary>
+        <dl className="shortcuts">
+          {SHORTCUTS.map(([keys, what]) => <div key={keys}><dt>{keys}</dt><dd>{what}</dd></div>)}
+        </dl>
+      </details>
       <footer>
         ● Local processing. Files stay on this computer.
         <a href="classic/">Classic PDF editor</a>
