@@ -2,9 +2,11 @@
 import threading
 
 import numpy as np
+import pytest
 
 from ocr import documents, registry
 from ocr.engines.paddle import PaddleEngine
+from ocr.interfaces import OcrLine
 
 
 class Pipeline:
@@ -64,3 +66,88 @@ def test_the_page_can_be_shown_while_it_is_read(tmp_path):
     finally:
         finish.set()
         registry.override("ocr", before)
+
+
+def _finish(work, read):
+    """Drive a reading generator with a stand-in for the recogniser."""
+    answer = None
+    while True:
+        try:
+            answer = read(work.send(answer))
+        except StopIteration as done:
+            return done.value
+
+
+def _line(text, score, quad):
+    return OcrLine(text, score, np.array(quad, float))
+
+
+def test_a_line_turned_upside_down_by_mistake_is_read_again():
+    """"PARKING" upside down gave "AN": only letters that look alike both ways survived."""
+    from ocr.engines.lines import settle
+    page = np.full((60, 200, 3), 255, np.uint8)
+    page[20:30, 20:60] = 0                     # Ink at the start of the line
+    flipped = _line("AN", .7, [[180, 40], [10, 40], [10, 10], [180, 10]])
+    read = lambda crop: ("PARKING", .99) if crop[:, :60].min() < 90 else ("AN", .7)
+    line, = _finish(settle(page, [flipped]), read)
+    assert line.text == "PARKING"
+    assert np.allclose(line.quad, [[10, 10], [180, 10], [180, 40], [10, 40]])
+
+
+def test_a_second_reading_never_shortens_or_guesses():
+    from ocr.engines.lines import settle
+    page = np.full((60, 200, 3), 255, np.uint8)
+    quad = [[10, 10], [180, 10], [180, 40], [10, 40]]
+    keep, = _finish(settle(page, [_line("Harbour", .8, quad)]), lambda crop: ("Har", .99))
+    assert keep.text == "Harbour" and keep.confidence == .8
+    sure, = _finish(settle(page, [_line("Harbour", .99, quad)]), None)
+    assert sure.text == "Harbour"
+
+
+@pytest.mark.parametrize("turns", [1, 2, 3])
+def test_lines_of_a_turned_page_are_listed_in_reading_order(turns):
+    from ocr.engines.lines import ordered
+    quads = {}
+    for k in range(3):                         # Three rows of two cells on an upright page
+        for j in range(2):
+            x, y = 10 + 100 * j, 10 + 30 * k
+            quads[f"{k}{j}"] = np.array([[x, y], [x + 80, y], [x + 80, y + 14], [x, y + 14]], float)
+    for _ in range(turns):                     # Turn the page clockwise
+        quads = {n: np.stack([400 - q[:, 1], q[:, 0]], 1) for n, q in quads.items()}
+    lines = [_line(n, .99, q) for n, q in quads.items()]
+    lines.sort(key=lambda v: (v.quad[:, 1].min(), v.quad[:, 0].min()))
+    assert [v.text for v in ordered(lines)] == ["00", "01", "10", "11", "20", "21"]
+
+
+def test_the_server_image_installs_what_the_desktop_does_except_paddle():
+    from pathlib import Path
+    root = Path(__file__).parent.parent
+    lines = lambda name: {v for v in (root / name).read_text().split() if v}
+    assert {v for v in lines("requirements.txt") if not v.startswith("paddle")} == \
+        {v for v in lines("requirements-hosted.txt") if not v.startswith("onnxruntime")}
+
+
+@pytest.mark.parametrize("size", [(640, 480), (800, 800), (1600, 1184), (1184, 1600), (832, 2016)])
+def test_detection_in_tiles_covers_every_pixel_once(size):
+    from ocr.engines import onnx
+    page = np.random.default_rng(1).integers(0, 255, (*size, 3), np.uint8)
+    calls = []
+
+    def look(job):
+        calls.append(job[1].shape)
+        return job[1][:, :1]                   # A model that answers with its own input
+    whole, tiled = (_finish(onnx.detect(page, t), look) for t in (None, 800))
+    assert np.array_equal(whole, tiled)
+    assert max(max(shape[2:]) for shape in calls[1:]) <= 800
+
+
+def test_empty_paper_is_not_searched_for_text():
+    from ocr.engines import onnx
+    rng = np.random.default_rng(2)
+    grain = np.clip(225 + rng.normal(size=(800, 800, 1)) * 9 + np.linspace(-40, 20, 800)[None, :, None],
+                    0, 255).repeat(3, 2).astype(np.uint8)
+    assert onnx.blank(grain)
+    faint = grain.copy()
+    import cv2
+    cv2.putText(faint, "small faint print", (300, 400), cv2.FONT_HERSHEY_SIMPLEX, .4, (120,) * 3, 1, cv2.LINE_AA)
+    assert not onnx.blank(faint)
