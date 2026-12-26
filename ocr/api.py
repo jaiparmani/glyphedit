@@ -122,7 +122,8 @@ def install(app):
 @router.get("/health")
 def health():
     """Answers at once, whatever else is going on. See /api/ready for whether editing works."""
-    return dict(ok=True, engines=registry.names(), fonts=len(catalog.fonts or ()))
+    return dict(ok=True, engines=registry.names(), fonts=len(catalog.fonts or ()),
+                hosted=os.environ.get("GLYPHEDIT_HOSTED") == "1")
 
 
 @router.get("/samples")
@@ -160,9 +161,12 @@ def delete_document(doc_id: str):
 
 
 @router.get("/documents/{doc_id}/pages/{n}/image")
-def page_image(doc_id: str, n: int, original: bool = False, without: str | None = None):
+def page_image(doc_id: str, n: int, original: bool = False, without: str | None = None,
+               width: int | None = Query(None, ge=32, le=2000)):
     """The page as edited. `without` leaves one picture out, for moving it on screen."""
     doc = store.get(doc_id)
+    if width:                                  # A small picture for the list of pages
+        return Response(doc.thumbnail(n, width), media_type="image/png")
     return Response(png(doc.original(n) if original else doc.current(n, without)),
                     media_type="image/png")
 

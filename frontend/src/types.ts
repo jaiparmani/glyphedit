@@ -42,6 +42,17 @@ export interface Region {
   children: string[]
   align: string
   mode: Mode
+  /** The text was put right by hand; `recognised` is what was read. */
+  corrected?: boolean
+  recognised?: string
+}
+
+export interface Note {
+  page: number
+  region_id: string
+  quad: Quad
+  original: string
+  text: string
 }
 
 export interface Edit {
@@ -131,6 +142,9 @@ export interface Doc {
   kind: 'image' | 'pdf'
   pages: Page[]
   edits: Edit[]
+  /** Visible corrections beside the text, for pages that must not be altered. */
+  notes: Note[]
+  objects: { id: string; page: number; type: string }[]
   history: { label: string; time: string; page: number }[]
   cursor: number
   can_undo: boolean

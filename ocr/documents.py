@@ -255,6 +255,25 @@ class Document:
         """The untouched page pixels. Do not write to the result."""
         return pixel_cache.get((self.meta["id"], "original", n), lambda: self._original(n))
 
+    def thumbnail(self, n, width):
+        """A small picture of a page, without keeping the full page in memory for it."""
+        info = self.page(n)
+
+        def make():
+            size = (width, max(1, round(width * info["height"] / info["width"])))
+            if info["mode"] == "exact" or self.meta["kind"] == "pdf" and not self.edits(n) \
+                    and not self.objects.edits(n):
+                if not self.objects.edits(n):
+                    revision = self.snapshot["revision"] if info["mode"] == "exact" else 0
+                    page = pdf.open(stream=self.pdf_bytes(revision), filetype="pdf")[n]
+                    pix = page.get_pixmap(matrix=pdf.Matrix(size[0] / page.rect.width,
+                                                            size[1] / page.rect.height),
+                                          alpha=False, colorspace=pdf.csRGB)
+                    return png(np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, 3))
+            return png(cv2.resize(self.current(n), size, interpolation=cv2.INTER_AREA))
+        with self.lock:
+            return object_cache.get((self.meta["id"], "thumbnail", n, width, self.version(n)), make)
+
     def _original(self, n):
         info, path = self.page(n), self.folder / f"p{n}.png"
         if not path.exists():
@@ -352,7 +371,22 @@ class Document:
         """The fonts that could have printed a line, measured once."""
         def make():
             line = self._measured(n)[0][lid][0][0].line
-            return registry.get("fonts").read(line, catalog.ensure().fonts) if line.words else None
+            if not line.words:
+                return None
+            matcher, fonts = registry.get("fonts"), catalog.ensure().fonts
+            # A page uses few fonts. Once some lines are known, try theirs first and search the
+            # whole collection only if none of them fits well.
+            if len(seen) >= 3:
+                quick = matcher.read(line, [f for f in fonts if f.family in seen], ())
+                if quick and quick.fits[0].loss < 3.5 and quick.fits[0].family in good:
+                    return quick
+            found = matcher.read(line, fonts)
+            if found:
+                seen.update(f.family for f in found.fits[:6])
+                if found.fits[0].loss < 5:
+                    good.add(found.fits[0].family)
+            return found
+        seen, good = cache.get((self.meta["id"], "families", n), lambda: (set(), set()))
         return cache.get((self.meta["id"], "reading", n, lid), make)
 
     def _fonts(self, n, members):

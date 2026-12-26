@@ -447,7 +447,9 @@ def _difference(seen, drawn, blur):
     if blur:
         # Thin strokes fade when blurred. Measuring scales ink to full strength; do the same.
         drawn = cv2.GaussianBlur(drawn, (0, 0), blur)
-        strong = float(np.percentile(drawn[drawn > .5 * drawn.max()], 85))
+        dark = drawn[drawn > .5 * drawn.max()]
+        k = int(.85 * (dark.size - 1))         # The 85th percentile, without sorting everything
+        strong = float(np.partition(dark, k)[k]) if dark.size else 1.0
         drawn = np.minimum(drawn / max(.3, strong), 1)
     drawn = cv2.GaussianBlur(drawn, (0, 0), .9)
     same = float(cv2.matchTemplate(seen, drawn, cv2.TM_CCORR).max())

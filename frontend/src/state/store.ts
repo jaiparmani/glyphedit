@@ -6,6 +6,7 @@ import { loadImage } from './images'
 import { Latest } from './latest'
 import { center, placeNew, type Draft, type Guide } from './objects'
 import { resolveTarget } from './regions'
+import type { Hit } from './replace'
 import { isDirty, startSession, type Session } from './session'
 
 export interface Patch {
@@ -26,14 +27,20 @@ export interface State {
   /** What is being waited for, if anything. */
   busy: string | null
   error: string | null
+  /** Does again what just failed, when that makes sense. */
+  retry: (() => void) | null
   level: Level
   outlines: boolean
   session: Session | null
+  /** The selected text is being typed in, not only selected. */
+  editing: boolean
   typography: Typography | null
   measuring: boolean
   patch: Patch | null
   previewing: boolean
   fonts: FontInfo[]
+  /** Runs on a server elsewhere, so files leave this device. */
+  hosted: boolean
   adjust: boolean
   perspective: boolean
   compare: boolean
@@ -66,9 +73,9 @@ export interface State {
 }
 
 const initial: State = {
-  doc: null, page: 0, regions: [], detecting: false, detectFailed: false, busy: null, error: null,
-  level: 'line', outlines: true, session: null, typography: null, measuring: false, patch: null,
-  previewing: false, fonts: [], adjust: false, perspective: false, compare: false,
+  doc: null, page: 0, regions: [], detecting: false, detectFailed: false, busy: null, error: null, retry: null,
+  level: 'line', outlines: true, session: null, editing: false, typography: null, measuring: false, patch: null,
+  previewing: false, fonts: [], hosted: false, adjust: false, perspective: false, compare: false,
   view: { scale: 1, x: 0, y: 0 }, reveal: null,
   mode: 'select', objects: [], findingObjects: false, selected: null, draft: null, cropping: false, marking: false,
   aspect: true, snap: true, guides: [], pen: { color: '#d22f27', width: 3, opacity: 1 },
@@ -107,14 +114,14 @@ export function createStore() {
   let objectsAbort: AbortController | undefined
   let imagesAbort: AbortController | undefined
 
-  const fail = (error: unknown) => {
-    if (!isAbort(error)) set({ error: message(error) })
+  const fail = (error: unknown, retry: (() => void) | null = null) => {
+    if (!isAbort(error)) set({ error: message(error), retry })
   }
 
   function closeSession() {
     preview.cancel()
     typographyAbort?.abort()
-    set({ session: null, typography: null, measuring: false, patch: null, previewing: false, adjust: false, perspective: false })
+    set({ session: null, editing: false, typography: null, measuring: false, patch: null, previewing: false, adjust: false, perspective: false })
   }
 
   function loadFonts() {
@@ -142,6 +149,7 @@ export function createStore() {
       set({ regions: result.regions, detecting: false, ...(epoch === started ? { doc: result.doc } : {}) })
     } catch (error) {
       if (controller.signal.aborted) return
+      // Asked for again from the page itself, where the button is.
       set({ detecting: false, detectFailed: true })
       fail(error)
     }
@@ -207,14 +215,15 @@ export function createStore() {
     const run = async () => {
       const doc = get().doc
       if (!doc) return false
-      set({ busy: label, error: null })
+      set({ busy: label, error: null, retry: null })
       try {
         const next = await action(doc)
         if (get().doc?.id !== doc.id) return false
         await ('doc' in next ? adopt(next.doc, next.objects) : adopt(next))
         return true
       } catch (error) {
-        fail(error)
+        // An open edit stays open, so saving it again is always possible.
+        fail(error, get().session ? () => void commit() : null)
         return false
       } finally {
         set({ busy: null })
@@ -243,7 +252,7 @@ export function createStore() {
         set({
           patch: { image, box: result.box, overflow: result.overflow, reused: result.reused },
           previewing: false,
-          error: null,
+          error: null, retry: null,
         }),
       (error) => {
         set({ previewing: false })
@@ -273,7 +282,10 @@ export function createStore() {
     } catch (error) {
       if (controller.signal.aborted) return
       set({ measuring: false })
-      fail(error)
+      fail(error, () => {
+        const now = get().session
+        if (now?.region.id === session.region.id) void measure(now)
+      })
     }
   }
 
@@ -318,30 +330,38 @@ export function createStore() {
     return saved
   }
 
-  async function select(regionId: string, at?: Point, reveal = false): Promise<void> {
+  async function select(regionId: string, at?: Point, reveal = false, edit = false): Promise<void> {
     const { regions, doc, page, session, busy } = get()
-    if (!doc || doc.blocked || busy) return
+    if (!doc || busy) return
     const byId = new Map(regions.map((r) => [r.id, r]))
     const clicked = byId.get(regionId)
     if (!clicked) return
     const edits = doc.edits.filter((e) => e.page === page)
     const id = resolveTarget(clicked, byId, edits, at)
-    if (session?.region.id === id) return
+    if (session?.region.id === id) {
+      if (edit && !doc.blocked) set({ editing: true })
+      return
+    }
     if (!(await settle())) return
     if (!(await commit())) return
     const now = get()
-    if (now.doc?.id !== doc.id || now.page !== page || now.session) return
+    if (now.doc?.id !== doc.id || now.page !== page) return
+    if (now.session) {
+      if (edit && now.session.region.id === id && !doc.blocked) set({ editing: true })
+      return
+    }
     const region = now.regions.find((r) => r.id === id) ?? now.regions.find((r) => r.id === regionId)
     if (!region) return
     const next = startSession(region, now.doc.edits.find((e) => e.page === page && e.region_id === region.id))
     set({
       session: next,
+      editing: edit && !doc.blocked,
       typography: null,
       patch: null,
-      error: null,
+      error: null, retry: null,
       ...(reveal ? { reveal: { quad: next.quad, n: (now.reveal?.n ?? 0) + 1 } } : {}),
     })
-    void measure(next)
+    if (!doc.blocked) void measure(next)
   }
 
   function change(values: { text?: string; quad?: Quad; style?: Style }) {
@@ -401,7 +421,7 @@ export function createStore() {
     const o = find(id)
     if (!o || !o.visible) return
     set({
-      selected: o.id, tab: reveal ? get().tab : 'edit', error: null,
+      selected: o.id, tab: reveal ? get().tab : 'edit', error: null, retry: null,
       ...(reveal ? { reveal: { quad: o.quad, n: (get().reveal?.n ?? 0) + 1 } } : {}),
     })
   }
@@ -438,7 +458,7 @@ export function createStore() {
   async function upload(file: Blob & { name?: string }) {
     const doc = get().doc
     if (!doc) return null
-    set({ busy: 'Reading the image…', error: null })
+    set({ busy: 'Reading the image…', error: null, retry: null })
     try {
       return await api.addAsset(doc.id, file, file.name ?? 'pasted.png')
     } catch (error) {
@@ -487,12 +507,12 @@ export function createStore() {
   async function open(label: string, load: () => Promise<Doc>, page = 0) {
     if (!(await commit()) || !(await settle())) return
     const ticket = ++opening
-    set({ busy: label, error: null })
+    set({ busy: label, error: null, retry: null })
     try {
       const doc = await load()
       if (ticket === opening) show(doc, page)
     } catch (error) {
-      if (ticket === opening) fail(error)
+      if (ticket === opening) fail(error, () => void open(label, load, page))
     } finally {
       if (ticket === opening) set({ busy: null })
     }
@@ -516,7 +536,7 @@ export function createStore() {
         try {
           return await api.upload(file, password)
         } catch (error) {
-          if (!(error instanceof ApiError) || error.status !== 401) throw error
+          if (!(error instanceof ApiError) || error.status !== 401 || !error.message.includes('password')) throw error
           set({ locked: { file, wrong: password !== undefined } })
           throw new DOMException('Waiting for the password', 'AbortError')
         }
@@ -529,7 +549,7 @@ export function createStore() {
       opening++
       epoch++
       detectAbort?.abort()
-      set({ doc: null, page: 0, regions: [], detecting: false, busy: null, error: null })
+      set({ doc: null, page: 0, regions: [], detecting: false, busy: null, error: null, retry: null })
       history.replaceState(null, '', location.pathname + location.search)
     },
     async setPage(page: number) {
@@ -546,6 +566,39 @@ export function createStore() {
     async setLevel(level: Level) {
       if (!(await commit())) return
       set({ level })
+    },
+    /** Start typing in the selected text. */
+    type() {
+      const { session, doc } = get()
+      if (session && !doc?.blocked) set({ editing: true, adjust: false })
+    },
+    /** Change many lines at once, as one step that can be undone. */
+    async replaceAll(hits: Hit[], label: string) {
+      if (!hits.length || !(await commit()) || !(await settle())) return false
+      return write('Replacing…', (doc) =>
+        api.editMany(doc.id, hits.map((h) => ({ page: h.page, region_id: h.regionId, text: h.after })), label))
+    },
+    /** Take back all changes, on this page or everywhere. Undo brings them back. */
+    async reset(page?: number) {
+      closeSession()
+      set({ draft: null, cropping: false })
+      return write('Restoring the original…', (doc) => api.reset(doc.id, page))
+    },
+    /** Put right what was read. The page keeps its looks. */
+    async correct(regionId: string, text: string) {
+      const page = get().page
+      closeSession()
+      const done = await write('Saving the correction…', async (doc) => {
+        const result = await api.correct(doc.id, page, regionId, text)
+        typographyCache.clear()
+        if (get().page === page) set({ regions: result.regions })
+        return result.doc
+      })
+      if (done) await select(regionId)
+    },
+    async annotate(regionId: string, text: string) {
+      const page = get().page
+      if (await write('Saving your note…', (doc) => api.annotate(doc.id, page, regionId, text))) closeSession()
     },
     async undo() {
       if (get().draft?.pending) return set({ draft: null, cropping: false })

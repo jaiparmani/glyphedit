@@ -59,6 +59,7 @@ export function Canvas({ onViewport }: { onViewport: (size: { w: number; h: numb
   const level = useStore((s) => s.level)
   const outlines = useStore((s) => s.outlines)
   const session = useStore((s) => s.session)
+  const editing = useStore((s) => s.editing)
   const patch = useStore((s) => s.patch)
   const view = useStore((s) => s.view)
   const adjust = useStore((s) => s.adjust)
@@ -134,6 +135,20 @@ export function Canvas({ onViewport }: { onViewport: (size: { w: number; h: numb
     store.set({ view: { scale, x: size.w / 2 - middle[0] * scale, y: size.h / 2 - middle[1] * scale } })
     // Only a new request should move the view.
   }, [reveal?.n]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Keep the chosen text in sight when the panel or the keyboard takes half of the screen.
+  const chosen = session?.region.id
+  useEffect(() => {
+    const quad = store.get().session?.quad
+    if (!quad || !size.h) return
+    const now = store.get().view
+    const box = bounds(quad.map((p) => toScreen(now, p)) as typeof quad)
+    const edge = 16
+    const shift = (from: number, length: number, room: number) =>
+      length > room - 2 * edge ? edge - from : from < edge ? edge - from : from + length > room - edge ? room - edge - from - length : 0
+    const [dx, dy] = [shift(box.x, box.w, size.w), shift(box.y, box.h, size.h)]
+    if (dx || dy) store.set({ view: { ...now, x: now.x + dx, y: now.y + dy } })
+  }, [chosen, editing, size.w, size.h])
 
   // For browser tests.
   useEffect(() => {
@@ -322,10 +337,11 @@ export function Canvas({ onViewport }: { onViewport: (size: { w: number; h: numb
     () => shownRegions(regions, doc.edits.filter((e) => e.page === page), level),
     [regions, doc.edits, page, level],
   )
-  const pick = useCallback((id: string, at: Point | undefined) => {
+  // The first click selects; a second one, or a double click, starts typing.
+  const pick = useCallback((id: string, at: Point | undefined, twice: boolean) => {
     const now = store.get()
     if (now.draft?.pending || now.cropping) return
-    void store.select(id, at)
+    void store.select(id, at, false, twice || now.session?.region.id === id)
   }, [])
   const picksObjects = (mode === 'select' || mode === 'image') && !marking && !doc.blocked && !doc.restricted
   const picksText = mode === 'select' || mode === 'text'
@@ -379,7 +395,7 @@ export function Canvas({ onViewport }: { onViewport: (size: { w: number; h: numb
             />
           )}
         </Layer>
-        <Layer visible={!compare && !doc.blocked}>
+        <Layer visible={!compare}>
           {picksObjects && objects.map((o) => o.visible && o.id !== selected && (
             <ObjectShape
               key={o.id}
@@ -409,6 +425,10 @@ export function Canvas({ onViewport }: { onViewport: (size: { w: number; h: numb
           })}
           {session && adjust && <Handles quad={session.quad} />}
           {object && <ObjectHandles object={object} others={others} />}
+          {doc.notes.filter((n) => n.page === page).map((n) => (
+            <Line key={n.region_id} points={n.quad.flat()} closed stroke="#d95a00" fill="#ffe96b66" strokeWidth={2}
+              strokeScaleEnabled={false} listening={false} />
+          ))}
           <Guides />
           {stroke.length > 0 && (
             <Line
@@ -426,7 +446,7 @@ export function Canvas({ onViewport }: { onViewport: (size: { w: number; h: numb
         </Layer>
       </Stage>
 
-      {session && <InlineEditor key={session.region.id} session={session} view={view} hidden={compare} />}
+      {session && editing && <InlineEditor key={session.region.id} session={session} view={view} hidden={compare} />}
       {object && !compare && <ObjectToolbar object={object} view={view} size={size} />}
       {(space || mode === 'pan') && <div className="pan-surface" onPointerDown={pan} />}
 

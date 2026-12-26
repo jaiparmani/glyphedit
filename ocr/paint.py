@@ -1,4 +1,5 @@
 """Apply edits to a page: erase old ink, then place kept, reused and new words."""
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 
@@ -337,6 +338,9 @@ class Glyph:
     heavy: float = 0.0                         # Log of its ink relative to the matched font
 
 
+ENOUGH = 4                                     # Good examples of a letter to choose the best from
+
+
 def harvest(image, model, neighbours):
     """Collect clean single letters printed in this style, for each face of the region.
 
@@ -345,7 +349,10 @@ def harvest(image, model, neighbours):
     """
     style = model.style
     faces = {w.face.id: w.face for r in model.rows for w in r.words}
-    found, usual = {}, {}
+    found, usual, tried = {}, {}, Counter()
+    middle = model.quad.mean(0)
+    # Letters printed nearby look most alike, and a few examples of each are enough to choose from.
+    neighbours = sorted(neighbours, key=lambda v: np.hypot(*(v[1].mean(0) - middle)))
     for rows, quad, sag in [(model.rows, model.quad, model.sag), *neighbours]:
         for row in rows:
             for face in faces.values():
@@ -374,6 +381,8 @@ def harvest(image, model, neighbours):
                 elif not usual.get(face.id):
                     continue
                 for word in words:
+                    if not own and all(tried[face.id, c] >= ENOUGH for c in word.text):
+                        continue
                     for char, glyph in _letters(image, quad, word, base, face, style, ratio,
                                                 row.line.ink, sag, model.finish):
                         # A letter of another weight has the right outline but too much or too
@@ -382,6 +391,7 @@ def harvest(image, model, neighbours):
                             usual[face.id].append(glyph.heavy)
                         elif abs(glyph.heavy - np.median(usual[face.id])) > .12:
                             continue
+                        tried[face.id, char] += 1
                         known = found.get((face.id, char))
                         if known is None or glyph.likeness > known.likeness:
                             found[face.id, char] = glyph

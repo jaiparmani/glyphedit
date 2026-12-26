@@ -8,3 +8,5 @@ _site/
 frontend/node_modules/
 frontend/dist/
 /models/
+frontend/test-results/
+frontend/playwright-report/

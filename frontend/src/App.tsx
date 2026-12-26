@@ -6,6 +6,7 @@ import { PasswordDialog } from './components/PasswordDialog'
 import { ThemeButton } from './components/ThemeButton'
 import { Inspector } from './components/Inspector'
 import { Toolbar } from './components/Toolbar'
+import { Thumbnails } from './components/Thumbnails'
 import { Welcome } from './components/Welcome'
 import { toPage } from './geometry'
 import { isPicture } from './state/files'
@@ -17,6 +18,7 @@ import { hashDocument, hashPage, store, useStore } from './state/store'
 export function App() {
   const doc = useStore((s) => s.doc)
   const error = useStore((s) => s.error)
+  const retry = useStore((s) => s.retry)
   const busy = useStore((s) => s.busy)
   const unsaved = useStore((s) => !!s.draft || (!!s.session && isDirty(s.session)))
   const input = useRef<HTMLInputElement>(null)
@@ -89,6 +91,38 @@ export function App() {
     }
   }, [])
 
+  // The iPhone keyboard covers the page instead of shrinking it, so the app shrinks itself.
+  useEffect(() => {
+    const view = window.visualViewport
+    if (!view) return
+    const fit = () => {
+      if (view.scale > 1.01) return
+      document.documentElement.style.setProperty('--app-height', `${Math.round(view.height)}px`)
+      if (view.offsetTop || window.scrollY) window.scrollTo(0, 0)
+    }
+    fit()
+    view.addEventListener('resize', fit)
+    view.addEventListener('scroll', fit)
+    return () => {
+      view.removeEventListener('resize', fit)
+      view.removeEventListener('scroll', fit)
+    }
+  }, [])
+
+  // Leaving with unsaved typing asks first; everything saved is kept anyway.
+  useEffect(() => {
+    if (!unsaved) return
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault()
+    // Phones may drop a page in the background without asking, so save before that.
+    const hide = () => document.visibilityState === 'hidden' && void store.commit()
+    window.addEventListener('beforeunload', warn)
+    document.addEventListener('visibilitychange', hide)
+    return () => {
+      window.removeEventListener('beforeunload', warn)
+      document.removeEventListener('visibilitychange', hide)
+    }
+  }, [unsaved])
+
   return (
     <div className={dragging ? 'app dragging' : 'app'}>
       <header>
@@ -125,12 +159,13 @@ export function App() {
         {error && (
           <div className="message">
             <span>{error}</span>
-            <button onClick={() => store.set({ error: null })} aria-label="Dismiss message">×</button>
+            {retry && <button className="again" data-testid="retry" onClick={() => { store.set({ error: null, retry: null }); retry() }}>Try again</button>}
+            <button onClick={() => store.set({ error: null, retry: null })} aria-label="Dismiss message">×</button>
           </div>
         )}
       </div>
       {doc?.restricted && <div className="blocked" role="status"><b>View only.</b> The owner of this PDF does not allow changes. Open it with the owner password to edit.</div>}
-      {doc?.blocked && <div className="blocked" role="alert"><b>Editing is turned off for this document.</b> {doc.blocked}</div>}
+      {doc?.blocked && <div className="blocked" role="alert"><b>This page stays as it is.</b> {doc.blocked} You can still tap any text to attach a visible correction note.</div>}
 
       {doc ? (
         <main>
@@ -138,6 +173,7 @@ export function App() {
             <ModeBar />
             <Toolbar viewport={viewport} />
             <Canvas onViewport={setViewport} />
+            <Thumbnails />
           </div>
           <Inspector />
         </main>
