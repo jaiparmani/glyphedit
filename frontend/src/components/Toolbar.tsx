@@ -12,6 +12,7 @@ export function Toolbar({ viewport }: { viewport: { w: number; h: number } }) {
   const outlines = useStore((s) => s.outlines)
   const scale = useStore((s) => s.view.scale)
   const busy = useStore((s) => s.busy)
+  const mode = useStore((s) => s.mode)
   const dirtyAllowed = !doc.blocked && !busy
   const size = doc.pages[page]
 
@@ -25,13 +26,13 @@ export function Toolbar({ viewport }: { viewport: { w: number; h: number } }) {
         <button data-testid="redo" onClick={() => void store.redo()} disabled={!dirtyAllowed || !doc.can_redo} title="Redo (Shift Ctrl/⌘ Z)">↷ Redo</button>
         <CompareButton />
       </div>
-      <div className="group segmented" role="group" aria-label="Select text by">
+      {(mode === 'select' || mode === 'text') && <div className="group segmented" role="group" aria-label="Select text by">
         {LEVELS.map(([value, label]) => (
           <button key={value} data-testid={`level-${value}`} aria-pressed={level === value} onClick={() => void store.setLevel(value)}>
             {label}
           </button>
         ))}
-      </div>
+      </div>}
       <label className="check">
         <input type="checkbox" checked={outlines} onChange={(e) => store.set({ outlines: e.target.checked })} />
         Outlines

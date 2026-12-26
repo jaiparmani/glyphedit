@@ -20,8 +20,8 @@ export function RegionList() {
 
   return (
     <section className="panel" aria-labelledby="text-title">
-      <h2 id="text-title">Select text</h2>
-      <p className="hint">Click text on the page, or pick it from this list.</p>
+      <h2 id="text-title">Text on this page</h2>
+      <p className="hint">Click text or an image on the page, or pick text from this list.</p>
       <input type="search" aria-label="Search text on this page" placeholder="Search this page" value={query} onChange={(e) => setQuery(e.target.value)} />
       {!detecting && found.length === 0 && <p className="hint">{needle ? 'No matching text.' : 'No text found on this page.'}</p>}
       <ul className="region-list">

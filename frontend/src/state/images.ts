@@ -1,5 +1,5 @@
 const cache = new Map<string, Promise<HTMLImageElement>>()
-const KEEP = 4
+const KEEP = 6
 
 /** Same-origin page images, decoded once and kept for the few most recent URLs. */
 export function loadImage(url: string): Promise<HTMLImageElement> {

@@ -1,0 +1,25 @@
+.images-panel .scan { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; background: var(--surface-2); border-radius: 8px; }
+.images-panel .scan span { flex: 1; min-width: 0; }
+.images-panel progress { width: 100%; accent-color: var(--accent); }
+.image-filters { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.image-list { list-style: none; margin: 10px 0 0; padding: 0; }
+.image-row { content-visibility: auto; contain-intrinsic-size: auto 160px; padding: 8px; border: 1px solid transparent; border-bottom-color: var(--border-soft); }
+.image-row[aria-current] { background: var(--accent-soft); border-color: var(--accent-border); border-radius: 10px; }
+/* Muted text and green tags are too faint on the highlight. */
+.image-row[aria-current] :is(.image-facts span, .tag) { color: var(--text); }
+.images-panel button.image-main { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 4px; border-color: transparent; background: transparent; color: inherit; text-align: left; font-weight: 400; }
+.images-panel button.image-main:enabled:hover { border-color: var(--accent-hover); }
+/* A deleted or locked picture cannot be opened, but its details must stay readable. */
+.images-panel button.image-main:disabled { opacity: 1; }
+.images-panel button.image-main:disabled .thumb { opacity: .45; }
+/* Always light, like paper, so dark artwork with transparency stays visible. */
+.thumb { flex: none; width: 80px; height: 80px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden;
+  background: repeating-conic-gradient(#dfe2ea 0 25%, #fff 0 50%) 0 0 / 14px 14px; }
+.thumb img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.thumb.failed { background: var(--surface-2); }
+.image-facts { display: flex; flex-direction: column; min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
+.image-facts b { font-size: 14px; }
+.image-facts span { color: var(--muted); }
+.image-facts .image-tags { display: flex; flex-wrap: wrap; gap: 8px; }
+.image-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.image-actions button { padding: 4px 10px; font-size: 12px; }

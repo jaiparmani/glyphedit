@@ -24,7 +24,7 @@ The object keeps its place in the stacking order and can leave its old clip. For
 - [x] M1 Native detection, extraction, replacement, transforms
 - [x] M2 Scan and hybrid regions, manual regions
 - [x] M3 Assets, API, history, export, provenance, passwords
-- [ ] M4 Editing modes, handles, floating toolbar, replacement options
+- [x] M4 Editing modes, handles, floating toolbar, replacement options
 - [ ] M5 Images panel, ZIP, filters, batch replacement
 - [ ] M6 Guides, snapping, numeric fields, shortcuts, recovery, dark mode, phone layout
 - [ ] M7 Lazy loading, cancellation, large documents

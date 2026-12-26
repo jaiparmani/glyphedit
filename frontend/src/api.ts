@@ -1,4 +1,4 @@
-import type { Doc, ExportFormat, FontInfo, Quad, RecentDoc, Region, Sample, Style, Typography } from './types'
+import type { Asset, Doc, ExportFormat, FontInfo, ObjectChange, ObjectResult, PageObject, Point, Quad, RecentDoc, Region, Sample, Style, Typography } from './types'
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -56,6 +56,25 @@ export const provenanceUrl = (id: string) => `${doc(id)}/provenance`
 export const imageUrl = (id: string, n: number, version: string, original = false) =>
   `${page(id, n)}/image?v=${encodeURIComponent(version)}${original ? '&original=1' : ''}`
 
+const object = (id: string, n: number, oid: string) => `${page(id, n)}/objects/${encodeURIComponent(oid)}`
+/** The page with one picture left out, to show while it is being moved. */
+export const withoutUrl = (id: string, n: number, version: string, oid: string) =>
+  `${imageUrl(id, n, version)}&without=${encodeURIComponent(oid)}`
+/** The whole source picture. `key` changes with the picture, so browsers may cache it. */
+export const sourceUrl = (id: string, o: Pick<PageObject, 'id' | 'page' | 'asset' | 'digest'>, size: number) =>
+  o.asset
+    ? assetUrl(id, o.asset, size)
+    : `${object(id, o.page, o.id)}/source?size=${size}&v=${o.digest ?? 'scan'}`
+export const assetUrl = (id: string, asset: string, size: number) => `${doc(id)}/assets/${asset}?size=${size}`
+export const extractUrl = (id: string, n: number, oid: string) => `${object(id, n, oid)}/extract`
+export const zipUrl = (id: string) => `${doc(id)}/images.zip`
+
+export type NewObject =
+  | { kind: 'image'; quad: Quad; asset: string; fit?: 'contain' | 'cover' | 'stretch' }
+  | { kind: 'copy'; copy_of: [number, string]; quad?: Quad }
+  | { kind: 'drawing'; points: Point[]; color: string; width: number; opacity: number }
+  | { kind: 'region'; quad: Quad }
+
 export interface PreviewResult {
   blob: Blob
   box: { x: number; y: number; w: number; h: number }
@@ -85,13 +104,23 @@ export function dispositionName(header: string | null, fallback: string): string
   return (plain?.[1] ?? plain?.[2])?.trim() || fallback
 }
 
+export function saveFile(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 10_000)
+}
+
 export const api = {
   samples: () => json<Sample[]>('/api/samples'),
   openSample: (id: string) => json<Doc>(`/api/samples/${encodeURIComponent(id)}`, { method: 'POST' }),
   documents: () => json<RecentDoc[]>('/api/documents'),
-  upload(file: File) {
+  upload(file: File, password?: string) {
     const body = new FormData()
     body.append('file', file)
+    if (password !== undefined) body.append('password', password)
     return json<Doc>('/api/documents', { method: 'POST', body })
   },
   document: (id: string) => json<Doc>(doc(id)),
@@ -117,6 +146,23 @@ export const api = {
     json<Doc>(`${page(id, n)}/edits/${encodeURIComponent(rid)}`, { method: 'DELETE' }),
   undo: (id: string) => json<Doc>(`${doc(id)}/undo`, { method: 'POST' }),
   redo: (id: string) => json<Doc>(`${doc(id)}/redo`, { method: 'POST' }),
+  objects: (id: string, n: number, signal?: AbortSignal) => json<PageObject[]>(`${page(id, n)}/objects`, { signal }),
+  addObject: (id: string, n: number, body: NewObject) => json<ObjectResult>(`${page(id, n)}/objects`, post(body)),
+  changeObject: (id: string, n: number, oid: string, body: ObjectChange) =>
+    json<ObjectResult>(object(id, n, oid), { ...post(body), method: 'PUT' }),
+  resetObject: (id: string, n: number, oid: string) => json<ObjectResult>(object(id, n, oid), { method: 'DELETE' }),
+  images: (id: string, signal?: AbortSignal) =>
+    json<{ images: PageObject[]; pending: number[] }>(`${doc(id)}/images`, { signal }),
+  addAsset(id: string, file: Blob, name: string) {
+    const body = new FormData()
+    body.append('file', file, name)
+    return json<Asset>(`${doc(id)}/assets`, { method: 'POST', body })
+  },
+  /** Fetch a file and hand it to the browser as a download. */
+  async download(url: string, fallback: string) {
+    const response = await send(url)
+    saveFile(await response.blob(), dispositionName(response.headers.get('Content-Disposition'), fallback))
+  },
   async export(id: string, body: { format: ExportFormat; page: number; quality: number; label: boolean }) {
     const response = await send(`${doc(id)}/export`, post(body))
     const fallback = `glyphedit.${body.format === 'jpeg' ? 'jpg' : body.format}`
