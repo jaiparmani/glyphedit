@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="engine" content="browser" data-version="a5a05caeb526">
+<title>GlyphEdit · Local PDF editor</title>
+<link rel="stylesheet" href="style.css?v=a5a05caeb526">
+<script src="editor.js?v=a5a05caeb526" defer></script>
+</head>
+<body>
+<header>
+  <strong><i>G</i> GlyphEdit</strong>
+  <span id="name">No document</span>
+  <input id="file" hidden type="file" accept="application/pdf,image/jpeg,image/png">
+  <button id="open">Open file</button>
+  <button id="export" class="primary" disabled>Export PDF ↓</button>
+</header>
+<main>
+  <section>
+    <nav>
+      <button id="undo" disabled>↶ Undo</button><button id="redo" disabled>↷ Redo</button>
+      <button id="prev" aria-label="Previous page" disabled>‹</button>
+      <span id="count">– / –</span>
+      <button id="next" aria-label="Next page" disabled>›</button>
+      <button id="minus" aria-label="Zoom out">−</button><button id="zoom">Fit</button>
+      <button id="plus" aria-label="Zoom in">+</button>
+    </nav>
+    <div id="canvas">
+      <div id="welcome">
+        <div class="sheet"><em>Aa</em></div>
+        <h1>Edit text in its original font.</h1>
+        <p>Drop a PDF, JPG or PNG here, up to 20 MB.</p>
+        <button id="choose" class="primary">Choose file</button>
+        <button id="demo">Try a sample</button>
+      </div>
+      <div id="paper" hidden><img alt="Current PDF page"><div id="regions"></div></div>
+    </div>
+  </section>
+  <aside>
+    <small>TEXT INSPECTOR</small>
+    <h2 id="title">Select text</h2>
+    <p id="hint">Click a line on the page to see its font and edit the text.</p>
+    <button id="copy" class="primary" hidden>Make editable copy</button>
+    <button id="recognize" hidden>Find text in image</button>
+    <form hidden>
+      <div id="font"></div>
+      <label for="value">Replacement</label>
+      <textarea rows="4" id="value" required maxlength="2000"></textarea>
+      <div id="style" hidden>
+        <label for="family">Font style</label>
+        <select id="family"><option value="sans">Sans</option><option value="serif">Serif</option><option value="mono">Mono</option></select>
+      </div>
+      <button class="primary" id="apply">Apply &amp; verify</button>
+      <p id="method"></p>
+    </form>
+    <div role="status" id="status"></div>
+    <footer>● &nbsp; Local processing<br>Files stay on this computer.</footer>
+  </aside>
+</main>
+</body>
+</html>
