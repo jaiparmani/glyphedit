@@ -250,7 +250,11 @@ def find_noise(image, avoid=None):
     peak = np.abs(grey).max((1, 2)) / np.maximum(spread, .05)
     parts = grey.reshape(len(grey), 2, tile // 2, 2, tile // 2).std((2, 4)).reshape(-1, 4)
     plain = (peak < 5) & (parts.max(1) < 1.5 * parts.min(1) + .8)
-    if plain.sum() >= 12:
+    sane = spread < 22                         # Evenly spread print is rougher than any sensor
+    if sane.sum() < 4:
+        return None
+    plain = plain & sane if (plain & sane).sum() >= 12 else sane
+    if not plain.all():
         rest, grey, spread, light, clipped = (m[plain] for m in (rest, grey, spread, light, clipped))
     good = ~clipped if (~clipped).sum() >= 4 else np.ones(len(spread), bool)
     rough = spread[good & (spread > .3)]       # Compression can leave whole areas perfectly flat
