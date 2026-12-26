@@ -5,38 +5,65 @@ import os
 import secrets
 import threading
 import time
+import shutil
+import uuid
 from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import parse_qs
 
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import service
 from engine import require
-from ocr import registry
+from ocr import journal, registry
 from ocr.api import install
-from ocr.catalog import catalog
+from ocr.catalog import DATA, catalog
+from ocr.documents import store
 from service import LIMIT
 
 ROOT = Path(__file__).parent
 EDITOR = ROOT / "frontend" / "dist"
 
 
+STATE = dict(fonts="starting", recognition="starting")
+
+
 def warm_up():
     """Prepare fonts and text recognition so the first page opens faster."""
-    catalog.ensure()
-    load = getattr(registry.get("ocr"), "load", None)
-    if load:
-        load()
+    def recognition():
+        load = getattr(registry.get("ocr"), "load", None)
+        if load:
+            load()
+    for part, work in (("fonts", catalog.ensure), ("recognition", recognition)):
+        began = time.monotonic()
+        try:
+            work()
+        except Exception as exc:
+            STATE[part] = "failed"
+            journal.event("start", 40, part=part, **journal.trace(exc))
+            raise
+        STATE[part] = "ready"
+        journal.event("start", part=part, seconds=round(time.monotonic() - began, 1))
+
+
+def _start():
+    removed = store.tidy()
+    if removed:
+        journal.event("tidy", removed=removed)
+    try:
+        warm_up()
+    except Exception:                          # Already logged; /api/ready reports it
+        pass
 
 
 @asynccontextmanager
 async def lifespan(_):
-    threading.Thread(target=warm_up, daemon=True).start()
+    journal.start()
+    threading.Thread(target=_start, daemon=True).start()
     yield
 
 
@@ -160,6 +187,43 @@ async def login_post(request: Request):
     return response
 
 
+async def _answer(request, call_next):
+    """Run a request, log it under an id, and turn a crash into an answer people can act on."""
+    number, began = uuid.uuid4().hex[:10], time.monotonic()
+    failure = {}
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        failure = journal.trace(exc)
+        response = JSONResponse(dict(
+            detail="GlyphEdit could not finish that. Your saved edits are safe. Try again, and if it "
+                   f"keeps happening report code {number}.", request_id=number), status_code=500)
+    response.headers["X-Request-Id"] = number
+    if request.url.path.startswith("/api/") or failure:
+        # The route's pattern, so that no document id or text reaches the log.
+        route = getattr(request.scope.get("route"), "path", "unknown")
+        code = response.status_code
+        journal.event("request", 40 if code >= 500 else 30 if code >= 400 else 20, id=number,
+                      method=request.method, route=route, status=code,
+                      ms=round((time.monotonic() - began) * 1000), **failure)
+    return response
+
+
+@app.get("/api/ready")
+def ready():
+    """Whether documents can be opened, read and edited right now."""
+    try:
+        DATA.mkdir(parents=True, exist_ok=True)
+        free = shutil.disk_usage(DATA).free
+        storage = "ready" if free > 200e6 and os.access(DATA, os.W_OK) else "failed"
+    except OSError:
+        storage = "failed"
+    checks = dict(STATE, storage=storage)
+    good = all(v == "ready" for v in checks.values())
+    return JSONResponse(dict(ready=good, checks=checks), status_code=200 if good else 503,
+                        headers={} if good else {"Retry-After": "5"})
+
+
 @app.middleware("http")
 async def local(request, call_next):
     public_login = request.url.path == "/login" and request.method in ("GET", "POST")
@@ -174,7 +238,7 @@ async def local(request, call_next):
     elif request.method not in ("GET", "HEAD") and request.headers.get("x-glyphedit") != "1" and not (HOSTED and public_login):
         response = Response(status_code=403)
     else:
-        response = await call_next(request)
+        response = await _answer(request, call_next)
     response.headers.setdefault("Cache-Control", "no-store")
     response.headers["X-Content-Type-Options"] = "nosniff"
     if HOSTED:

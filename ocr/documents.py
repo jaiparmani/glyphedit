@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import threading
+import time
 import unicodedata
 import uuid
 from collections import OrderedDict
@@ -242,6 +243,7 @@ class Document:
             edits=self.edits(), cursor=m["cursor"],
             objects=[dict(id=e["id"], page=e["page"], type=e["type"])
                      for e in self.objects.edits().values()],
+            notes=list(self.snapshot.get("notes", {}).values()),
             history=[{k: s[k] for k in ("label", "time", "page")} for s in m["snapshots"]],
             can_undo=m["cursor"] > 0, can_redo=m["cursor"] + 1 < len(m["snapshots"]))
 
@@ -257,8 +259,10 @@ class Document:
         info, path = self.page(n), self.folder / f"p{n}.png"
         if not path.exists():
             write(path, png(self._render(n, 0)))
-        image = cv2.cvtColor(cv2.imread(str(path), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
-        assert image.shape[:2] == (info["height"], info["width"])
+        stored = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        if stored is None or stored.shape[:2] != (info["height"], info["width"]):
+            raise ValueError("The stored copy of this page is damaged. Open the file again.")
+        image = cv2.cvtColor(stored, cv2.COLOR_BGR2RGB)
         image.setflags(write=False)
         return image
 
@@ -286,7 +290,7 @@ class Document:
             path = self.folder / f"t{n}.json"
             if path.exists() and not (force and not self.edits(n)):
                 return json.loads(path.read_text())
-            lines = registry.get("ocr").read(self.original(n))
+            lines = registry.read(self.original(n))
             found, _ = layout.build(self.original(n), lines)
             write(path, json.dumps(found).encode())
             cache.drop(self.meta["id"])
@@ -573,7 +577,7 @@ class Document:
             label=label, time=now(), page=n,
             revision=last["revision"] if revision is None else revision,
             edits=dict(last["edits"]) if edits is None else edits,
-            objects=last.get("objects", {})))
+            objects=last.get("objects", {}), notes=last.get("notes", {})))
         if len(m["snapshots"]) > MAX_HISTORY:  # Keep "Opened" as the first entry
             del m["snapshots"][1]
         m["cursor"] = len(m["snapshots"]) - 1
@@ -674,6 +678,26 @@ class Store:
                     raise Missing("Document not found.")
                 self.open[doc_id] = Document(path.parent, json.loads(path.read_text()))
             return self.open[doc_id]
+
+    def tidy(self, age=3600):
+        """Remove what interrupted uploads and writes left behind. Documents are never touched."""
+        gone, limit = 0, time.time() - age
+        for folder in self.root.glob("*"):
+            if not re.fullmatch(r"[0-9a-f]{12}", folder.name) or not folder.is_dir():
+                continue
+            try:
+                if not (folder / "document.json").exists():
+                    if folder.stat().st_mtime < limit:
+                        shutil.rmtree(folder)
+                        gone += 1
+                    continue
+                for part in folder.glob("*.part"):
+                    if part.stat().st_mtime < limit:
+                        part.unlink()
+                        gone += 1
+            except OSError:
+                continue
+        return gone
 
     def list(self):
         found = []
