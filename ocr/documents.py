@@ -94,7 +94,7 @@ def png(image):
 class Document:
     def __init__(self, folder, meta):
         self.folder, self.meta, self.lock = folder, meta, threading.RLock()
-        self.objects = Objects(self, object_cache)
+        self.objects = Objects(self, object_cache, list_cache)
 
     # Creation -------------------------------------------------------------------------------
 
@@ -541,7 +541,8 @@ def _label(old, new):
 
 
 cache = Cache(80)                              # Measurements and region models
-object_cache = Cache(60)                       # Parsed PDFs, picture lists and thumbnails
+object_cache = Cache(60)                       # Parsed PDFs and thumbnails
+list_cache = Cache(5000)                       # Which pictures each page draws
 pixel_cache = Cache(12)                        # Full pages
 
 
@@ -583,7 +584,7 @@ class Store:
         with doc.lock, self.lock:
             shutil.rmtree(doc.folder)
             self.open.pop(doc_id, None)
-        for store in (cache, pixel_cache, object_cache):
+        for store in (cache, pixel_cache, object_cache, list_cache):
             store.drop(doc_id)
 
 

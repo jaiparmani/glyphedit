@@ -26,6 +26,12 @@ ocr/
   export.py            PNG, JPEG, PDF and provenance metadata
   sensitive.py         Declines identity, banking and similar documents
   api.py               /api routes
+objects/
+  model.py             The shared object model, frames, crops and fitting rules
+  native.py            Walks a page's drawing instructions; finds and rewrites pictures
+  regions.py           Finds pictures on scans; makes the paper that covers a removed one
+  assets.py            Replacement pictures: checks, storage, embedding
+  pages.py             Lists, edits, composes and extracts the objects of a document
 frontend/              React + TypeScript + Konva editor (Vite)
 fonts/                 Bundled open-source fonts with their licences
 tests/                 Fixtures, unit, API and visual regression tests
@@ -57,11 +63,19 @@ Many publications use custom typefaces that no catalogue contains. With `reuse` 
 
 Everything is recomputed from the untouched original plus the current edits, so repeated edits never degrade the image and pixels away from an edit stay identical.
 
+## Picture path
+
+- **Finding.** `native.py` follows the page's instructions through nested forms and records each picture's matrix, clip and graphics state. On pages that are mostly one scan, `regions.py` (engine kind `regions`, replaceable in the registry) also looks for areas that are neither paper nor recognised text. Where both find the same thing the stored picture wins.
+- **Editing.** An edit is a record of `quad`, `crop`, `fit`, flips, `opacity`, `hidden` and `asset`. The page is composed from the untouched source each time. The changed picture is redrawn at its own place in the instructions, so stacking order holds. Nested forms on the way to it are written out for that page only.
+- **Checking.** Before an edit is saved the page is drawn with and without it. If anything outside the old and new boxes differs, the edit is refused.
+- **Scans.** The host scan is drawn as before, then a patch of matching paper, then the picture. Text edits on scans are exported the same way instead of as a whole-page picture.
+- **Coordinates.** `Objects.to_page` maps PDF space to page pixels, including rotation, crop box offsets and `UserUnit`.
+
 ## State
 
 ```
 Document { original pages, base.pdf revisions, history: [Snapshot], cursor }
-Snapshot { label, time, revision, edits: { region_id: Edit } }
+Snapshot { label, time, revision, edits: { region_id: Edit }, objects: { "page:id": ObjectEdit } }
 ```
 
 An exact edit adds a PDF revision. An image edit changes `edits`. Undo and redo only move `cursor`; both are saved to disk.
@@ -127,3 +141,21 @@ interface Doc {
 | `GET /api/documents/{id}/provenance` | JSON record |
 
 Region ids on image pages are stable. After an exact edit, call `detect` again for that page because its ids can change.
+
+### Pictures and drawings
+
+`PageObject` and `ObjectChange` are in `frontend/src/types.ts`. Changes return `{ doc, id, objects }`.
+
+| Route | Result |
+|---|---|
+| `GET /api/documents/{id}/pages/{n}/objects` | Pictures and drawings; `?every=true` adds text, vector art, notes and the page |
+| `POST /api/documents/{id}/pages/{n}/objects` | Add: `kind` is `image`, `copy`, `drawing` or `region` (a missed picture on a scan) |
+| `PUT /api/documents/{id}/pages/{n}/objects/{oid}` | Change; `scope: "all"` covers every use of the same picture |
+| `DELETE /api/documents/{id}/pages/{n}/objects/{oid}` | Take back all changes; removes added objects |
+| `GET .../objects/{oid}/source?size=` and `/extract` | The whole picture for the screen, or as a file |
+| `GET /api/documents/{id}/images` | All pictures, and scanned pages still to be searched |
+| `GET /api/documents/{id}/images.zip` | Every different picture once |
+| `POST /api/documents/{id}/assets` | Upload a replacement; `GET .../assets/{key}` shows it |
+| `GET /api/documents/{id}/pages/{n}/image?without={oid}` | The page with one picture left out |
+
+`POST /api/documents` takes an optional `password` and answers 401 when one is needed.

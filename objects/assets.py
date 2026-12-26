@@ -134,6 +134,25 @@ def picture(folder, key):
     return rgb
 
 
+def bare(data):
+    """A JPEG without place, camera, thumbnail or comment data. The picture data is untouched."""
+    out, at = bytearray(data[:2]), 2
+    while at + 4 <= len(data) and data[at] == 0xFF:
+        kind = data[at + 1]
+        if kind == 0xFF:                       # Padding
+            at += 1
+            continue
+        if kind == 0xDA:                       # The picture itself: everything from here on
+            return bytes(out) + data[at:]
+        end = at + 2 + int.from_bytes(data[at + 2:at + 4], "big")
+        # Keep what decides the colours: JFIF, ICC profile and Adobe's transform flag.
+        if not (0xE0 <= kind <= 0xEF or kind == 0xFE) or kind in (0xE0, 0xEE) or \
+                data[at + 4:end].startswith(b"ICC_PROFILE\0"):
+            out += data[at:end]
+        at = end
+    return data                                # Not laid out as expected: leave it alone
+
+
 def embed(doc, folder, key):
     """Add a picture to an open PyMuPDF document. Returns its object number."""
     meta = read(folder, key)
@@ -156,7 +175,7 @@ def embed(doc, folder, key):
             doc.update_stream(profile, (folder / f"{key}.icc").read_bytes(), new=1, compress=1)
             space = f"[/ICCBased {profile} 0 R]"
         invert = "/Decode[1 0 1 0 1 0 1 0]" if meta["mode"] == "CMYK" and meta["adobe"] else ""
-        return add(f"{size}/ColorSpace{space}{invert}", (folder / f"{key}.bin").read_bytes())
+        return add(f"{size}/ColorSpace{space}{invert}", bare((folder / f"{key}.bin").read_bytes()))
     mask = ""
     if meta["alpha"]:
         ref = add(f"{size}/ColorSpace/DeviceGray", (folder / f"{key}.alpha").read_bytes())

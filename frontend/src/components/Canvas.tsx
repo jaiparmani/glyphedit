@@ -3,7 +3,7 @@ import { Image as KonvaImage, Layer, Line, Rect, Stage } from 'react-konva'
 import type { KonvaEventObject } from 'konva/lib/Node'
 import { imageUrl, sourceUrl, withoutUrl } from '../api'
 import { bounds, fitView, toScreen, zoomAt } from '../geometry'
-import { cancelDrag, follow } from '../state/drag'
+import { cancelDrag, follow, newPress } from '../state/drag'
 import { pickPicture } from '../state/files'
 import { loadImage } from '../state/images'
 import { pickAt, shapeOf, type Shape } from '../state/objects'
@@ -277,6 +277,7 @@ export function Canvas({ onViewport }: { onViewport: (size: { w: number; h: numb
     const stage = e.target.getStage()
     const at = stage?.getPointerPosition()
     if (at) down.current = [at.x, at.y]
+    newPress()
     if (doc.blocked || compare) return
     if (marking) {
       let last: [Point, Point] | null = null

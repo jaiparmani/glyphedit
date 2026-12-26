@@ -16,6 +16,7 @@ interface Drag {
 let justMoved = false
 /** Whether the press that just ended was a drag, so it is not also a click. */
 export const panned = () => justMoved
+export const newPress = () => void (justMoved = false)
 
 let stop: ((cancelled: boolean) => void) | null = null
 

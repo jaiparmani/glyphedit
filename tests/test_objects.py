@@ -207,12 +207,20 @@ def test_transparent_replacement_shows_what_is_behind(make):
 
 def test_jpeg_goes_in_untouched(make):
     doc = make("single")
-    raw = pdfs.data(pdfs.photo(800, 600, 9), "JPEG", quality=91)
+    exif = Image.Exif()
+    exif[271] = "SecretCamera"
+    exif.get_ifd(0x8825)[1] = "N"
+    exif.get_ifd(0x8825)[2] = (19.0, 4.0, 33.0)
+    raw = pdfs.data(pdfs.photo(800, 600, 9), "JPEG", quality=91, exif=exif.tobytes())
+    assert b"SecretCamera" in raw
     key = assets.save(doc.objects.assets, raw, "p.jpg")["id"]
     doc.objects.edit(0, "i0", dict(asset=key))
     out = pdf.open(stream=export(doc, "pdf", 0, 95, True)[0], filetype="pdf")
     streams = [out.xref_stream_raw(i[0]) for i in out[0].get_images()]
-    assert raw in streams
+    scan = raw[raw.rindex(b"\xff\xda"):]        # The compressed picture data
+    embedded = next(s for s in streams if s.endswith(scan))
+    # Where and with what a photo was taken stays out of the shared file.
+    assert b"SecretCamera" not in embedded and not Image.open(io.BytesIO(embedded)).getexif()
 
 
 def test_phone_photo_keeps_its_turn(make):
@@ -486,6 +494,18 @@ def test_exports_say_what_changed(make):
 def _record(doc):
     data = export(doc, "pdf", 0, 95, False)[0]
     return pdf.open(stream=data, filetype="pdf").embfile_get("provenance.json")
+
+
+@pytest.mark.parametrize("name", ["single", "rotated", "offset", "clipped", "scanned"])
+def test_label_is_visible_and_can_be_left_out(make, name):
+    doc = make(name)
+    doc.objects.edit(0, pictures(doc)[-1].id, dict(opacity=.9))
+    size = doc.page(0)["width"], doc.page(0)["height"]
+    marked, plain = (second(export(doc, "pdf", 0, 95, on)[0], 0, size) for on in (True, False))
+    ys, xs = np.nonzero(np.abs(marked.astype(int) - plain).max(2) > 60)
+    assert len(ys) > 200 and ys.min() > size[1] * .94 and xs.max() > size[0] * .97
+    text = pdf.open(stream=export(doc, "pdf", 0, 95, True)[0], filetype="pdf")[0].get_text()
+    assert "an image on this page was changed" in " ".join(text.split())
 
 
 def test_extract_and_zip(make):

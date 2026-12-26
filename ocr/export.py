@@ -178,28 +178,14 @@ def _text_patches(doc, n):
     return found
 
 
-def _write_note(page, message):
-    """The visible label, as real text in the bottom right corner."""
-    w, h = page.rect.width, page.rect.height
-    size = max(4, min(8, w * .014))
-    wide = pdf.get_text_length(message, fontname="helv", fontsize=size)
-    if wide > w * .94:
-        size, wide = size * w * .94 / wide, w * .94
-    box = pdf.Rect(w - wide - size, h - 1.9 * size, w, h)
-    page.draw_rect(box * page.derotation_matrix, color=None, fill=(1, 1, 1), fill_opacity=.88)
-    page.insert_text(pdf.Point(box.x0 + size / 2, h - .6 * size) * page.derotation_matrix, message,
-                     fontname="helv", fontsize=size, color=(.2, .2, .2), rotate=page.rotation)
-
-
 def _pdf(doc, label, record):
     if doc.meta["kind"] == "pdf" or (doc.objects.edits() and
                                      not (doc.folder / "alpha.png").exists()):
         out = pdf.open(stream=doc.objects.base(), filetype="pdf")
         touched = sorted({e["page"] for e in (*doc.edits(), *doc.objects.edits().values())})
         for n in touched:                      # Only the changed parts of a page are replaced
-            doc.objects.compose(out, n, {**doc.objects.edits(n), **_text_patches(doc, n)})
-            if label:
-                _write_note(out[n], note(doc, n))
+            doc.objects.compose(out, n, {**doc.objects.edits(n), **_text_patches(doc, n)},
+                                note(doc, n) if label else None)
     else:
         out = pdf.open()
         info = doc.page(0)

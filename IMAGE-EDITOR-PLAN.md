@@ -25,7 +25,20 @@ The object keeps its place in the stacking order and can leave its old clip. For
 - [x] M2 Scan and hybrid regions, manual regions
 - [x] M3 Assets, API, history, export, provenance, passwords
 - [x] M4 Editing modes, handles, floating toolbar, replacement options
-- [ ] M5 Images panel, ZIP, filters, batch replacement
-- [ ] M6 Guides, snapping, numeric fields, shortcuts, recovery, dark mode, phone layout
-- [ ] M7 Lazy loading, cancellation, large documents
-- [ ] M8 Tests with a second renderer, browser and iPhone Simulator
+- [x] M5 Images panel, ZIP, filters, batch replacement
+- [x] M6 Guides, snapping, numeric fields, shortcuts, recovery, dark mode, phone layout
+- [x] M7 Lazy loading, cancellation, large documents
+- [x] M8 Tests with a second renderer, browser and iPhone Simulator
+
+## Tested
+
+- 14 kinds of generated PDF: single, several overlapping, repeated, transparent, rotated page and picture, offset origin with a larger unit, clipped and mirrored, nested forms, inline, scanned, hybrid, mixed page sizes, 120 pages, and password-protected. Results are compared in MuPDF and PDFium, including that nothing outside the edit changes.
+- Desktop browser: every tool, undo and redo of a whole session, paste, drop, drawing, passwords, both themes.
+- iPhone Simulator (iPhone 18 Pro, Safari): selecting, moving, pinch zoom, replacing from the photo library, Images panel, export dialog.
+
+## Open
+
+- A physical iPhone cannot reach the app: the server only listens on this computer, by design.
+- Vector art and annotations are in the object model but read-only.
+- Region detection on scans is contrast-based. It was tested on generated scans, not on a collection of real ones. Pale pictures on white paper can be missed; mark those by hand.
+- The GitHub Pages version does not include picture editing.

@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 import pymupdf as pdf
 from PIL import Image
-from pypdf.generic import NumberObject
+from pypdf.generic import NumberObject, TextStringObject
 
 from engine import MAX_PAGE
 from ocr import registry
@@ -29,8 +29,8 @@ def _round(quad):
 class Objects:
     """The pictures and drawings of one Document. Callers hold the document's lock."""
 
-    def __init__(self, doc, cache):
-        self.doc, self.cache = doc, cache
+    def __init__(self, doc, cache, lists):
+        self.doc, self.cache, self.lists = doc, cache, lists
         self.assets = doc.folder / "assets"
 
     # Source --------------------------------------------------------------------------------
@@ -97,7 +97,9 @@ class Objects:
     def _native(self, n):
         """Every picture the page draws: (Found, quad, crop, turn matrix, digest)."""
         def make():
-            opened = pdf.open(stream=self.base(), filetype="pdf")
+            # Shared by all pages, and only ever read.
+            opened = self.cache.get(self._key("open", self._revision()),
+                                    lambda: pdf.open(stream=self.base(), filetype="pdf"))
             page = opened[n]
             to_page = self.to_page(page, n)
             shown = [pdf.Rect(i["bbox"]) * page.rotation_matrix for i in page.get_image_info()]
@@ -114,7 +116,7 @@ class Objects:
                 rows.append((f, quad, crop, turned, native.digest(opened, f.ref) or
                              (hashlib.sha1(f.op[0]["data"]).hexdigest()[:16] if not f.ref else None)))
             return rows
-        return self.cache.get(self._key("native", self._revision(), n), make)
+        return self.lists.get(self._key("native", self._revision(), n), make)
 
     def _host(self, n):
         """The scan behind a page: one picture that covers nearly all of it."""
@@ -525,8 +527,8 @@ class Objects:
                             info=dict(width=round(size[0]), height=round(size[1]), format="Scan"))
         raise ValueError("That object is no longer on the page.")
 
-    def compose(self, opened, n, edits):
-        """Apply edits to a page of an open PyMuPDF document."""
+    def compose(self, opened, n, edits, note=None):
+        """Apply edits to a page of an open PyMuPDF document, with an optional visible note."""
         page = opened[n]
         to_page = self.to_page(page, n)
         back = np.linalg.inv(to_page)
@@ -631,6 +633,25 @@ class Objects:
                     (native._numbers(s["width"] * grown), b"w"), ([NumberObject(1)], b"J"),
                     ([NumberObject(1)], b"j"), *path, ([], b"S"), ([], b"Q")]
 
+        def label(walker, message):
+            """Real text in the bottom right corner, on a pale strip."""
+            info = self.doc.page(n)
+            w, h, k = info["width"], info["height"], 1 / self.scale(n)
+            size = max(4 * k, min(8 * k, w * .014))
+            wide = pdf.get_text_length(message, fontname="helv", fontsize=size)
+            if wide > w * .94:
+                size, wide = size * w * .94 / wide, w * .94
+            x0, y0 = w - wide - size, h - 1.9 * size
+            font = walker.name("/Font", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica"
+                                        "/Encoding/WinAnsiEncoding>>")
+            strip = native.outline(apply([[x0, y0], [w, y0], [w, h], [x0, h]], back))
+            at = np.array([[1, 0, 0], [0, -1, 0], [x0 + size / 2, h - .6 * size, 1]]) @ back
+            return [([], b"q"), *faded(walker, .88), (native._numbers(1, 1, 1), b"rg"), *strip,
+                    ([], b"f"), ([], b"Q"), ([], b"q"), (native._numbers(.2, .2, .2), b"rg"),
+                    ([], b"BT"), ([font, *native._numbers(size)], b"Tf"),
+                    (native.cm(at)[0], b"Tm"), ([TextStringObject(message)], b"Tj"),
+                    ([], b"ET"), ([], b"Q")]
+
         values = [e for e in edits.values()]
         changes = {e["id"]: change(e) for e in values if e["origin"] == "native"}
         scans = [e for e in values if e["origin"] in ("vision", "manual")]
@@ -642,6 +663,8 @@ class Objects:
         for e in values:
             if e["origin"] == "added" and not e["hidden"]:
                 walker.out += stroke(walker, e) if e["type"] == "drawing" else content(walker, e)
+        if note:
+            walker.out += label(walker, note)
         ref = opened.get_new_xref()
         opened.update_object(ref, "<<>>")
         opened.update_stream(ref, walker.stream())

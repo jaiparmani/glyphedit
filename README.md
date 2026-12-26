@@ -1,9 +1,10 @@
 # GlyphEdit
 
-Edit the words in a newspaper clipping, magazine page, poster, photo or PDF, and keep the look of the original print. Everything runs on your computer.
+Edit the words and the pictures in a PDF, newspaper clipping, magazine page, poster or photo, and keep the look of the original print. Everything runs on your computer.
 
 - **Images and scans** (PNG, JPEG, WebP, scanned PDF): text is found with PaddleOCR, the typeface is matched, and your new words are drawn into the original picture at full resolution.
 - **PDFs with real text**: the exact editor rewrites the PDF text itself with its own embedded font.
+- **Pictures in PDFs and scans**: select, replace, extract, crop, move, resize, rotate, flip, fade, copy or delete them. Text, vector art and other pictures stay as they are.
 
 ## Run on macOS or Linux
 
@@ -17,7 +18,7 @@ sh run.sh
 
 Open [localhost:8765](http://127.0.0.1:8765) and choose a sample or your own file. The first start installs dependencies, builds the editor, downloads the PaddleOCR models and measures your fonts, so it takes a few minutes and needs a network. Later starts do not. Stop the server with Ctrl+C. To use another port, run `PORT=8766 sh run.sh`.
 
-## Editing an image
+## Editing text in an image
 
 1. Click a word, line or paragraph and type. The preview is the real result, not an approximation.
 2. Check **Closest fonts**. The best five are ranked; you can pick another or search all installed and bundled fonts. Size, colour, spacing, alignment and line height are measured from the print and can be changed.
@@ -37,6 +38,20 @@ Every export embeds a record of what changed. A small visible "edited" label is 
 - Lines that bend more than once, for example over deep folds, are treated as a single curve.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design, the HTTP API and how to replace the OCR, font, fill or drawing engine.
+
+## Editing pictures
+
+1. Choose **Edit image**. Pictures on the page get an outline: solid for pictures stored in the PDF, dashed for ones found on a scan. Click one; click again to reach a picture underneath.
+2. Drag to move, use the eight handles to resize and the round knob to rotate. Edges snap to the page and to other pictures (hold Alt to ignore). The side panel takes exact numbers in mm, pt or inches.
+3. **Replace** takes PNG, JPEG, WebP or HEIC. You can also paste a picture or drop one on the page. The new picture keeps the old position, size and rotation, and nothing is saved until you choose how it fits and press **Replace**. If the document uses the picture several times, change this one or all of them.
+4. The **Images** tab lists every picture in the document, with filters, single extraction and a ZIP of all of them. Scanned pages are searched when you open them, or all at once with **Search them**.
+5. On a scan, **Mark a missed image** lets you draw a box around something that was not found.
+
+Every change is saved at once, can be undone, and can be taken back per picture with **Reset**. PDFs with a password open once you enter it; the export has no password.
+
+In the exported PDF a JPEG is embedded without recompression, minus its location and camera data, and transparency is kept. On a scan the original scan stays untouched in the file and changes are placed over it, so **a covered or deleted part of a scan can still be recovered from the PDF. Do not use this for redaction.**
+
+Pictures drawn inside patterns or under unusual masks are shown as locked. Vector art and notes are not editable.
 
 ## The exact PDF editor
 
@@ -73,7 +88,7 @@ After starting the app once, run from the project directory:
 (cd frontend && npm test)
 ```
 
-`test_editor.py` covers the exact PDF engine. `tests/` covers measurement against known fonts, documents and export, real PaddleOCR, photos, and visual regressions: each edit is compared with the same page typeset afresh and with a reference image in `tests/golden`. After an intended visual change, review the result and run `pytest tests/test_visual.py --update-golden`.
+`test_editor.py` covers the exact PDF engine. `tests/` covers measurement against known fonts, documents and export, real PaddleOCR, photos, picture editing (`test_objects.py`, checked with PDFium as a second renderer), and visual regressions: each edit is compared with the same page typeset afresh and with a reference image in `tests/golden`. After an intended visual change, review the result and run `pytest tests/test_visual.py --update-golden`.
 
 ## Licensing
 

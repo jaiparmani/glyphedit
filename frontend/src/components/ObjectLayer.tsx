@@ -144,8 +144,9 @@ export function ObjectHandles({ object, others }: { object: PageObject; others: 
   const look = shapeOf(object, draft)
   const { quad } = look
   const radius = (coarse() ? 8 : 5.5) / scale
-  const reach = coarse() ? 30 : 14
   const { w, h } = quadSize(quad)
+  // Small objects keep a middle that moves them: no handle takes more than a quarter.
+  const reach = Math.min(coarse() ? 30 : 14, Math.max(4, 2 * (Math.min(w, h) * scale / 4 - radius * scale)))
 
   const top = midpoint(quad[0], quad[1])
   const bottom = midpoint(quad[3], quad[2])
@@ -222,7 +223,7 @@ export function ObjectHandles({ object, others }: { object: PageObject; others: 
   // Resize arrows that follow the box's own turn.
   const arrows = ['ns-resize', 'nesw-resize', 'ew-resize', 'nwse-resize']
   const arrow = (degrees: number) => arrows[((Math.round((angleOf(quad) + degrees) / 45) % 4) + 4) % 4]
-  const roomy = (length: number) => length * scale > (coarse() ? 70 : 36)
+  const roomy = (length: number) => length * scale > (coarse() ? 90 : 36)
 
   return (
     <>
