@@ -1,11 +1,16 @@
 """The page's noise and compression, measured from its pixels alone."""
+import sys
 import time
+from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
 
 from ocr import camera, samples
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "showcase"))
+import scenes                                                                   # noqa: E402
 
 
 def compress(image, quality, halved=True):
@@ -75,3 +80,5 @@ def test_print_does_not_pass_for_noise():
     assert np.interp(222, noise.level, noise.strength) == pytest.approx(3.1, abs=.3)
     noise = camera.find_noise(samples.make("notice").image)
     assert noise.strength.max() < 1.8
+    noise = camera.find_noise(scenes.photocopy().image)
+    assert noise is None or noise.strength.max() < 9
