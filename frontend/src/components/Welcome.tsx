@@ -65,7 +65,7 @@ export function Welcome({ choose }: { choose: () => void }) {
             </ul>
           </section>
         )}
-        <p className="foot">● Files stay on this computer. <a href="/classic/">Classic PDF editor</a></p>
+        <p className="foot">● Files stay on this computer. <a href="classic/">Classic PDF editor</a></p>
       </div>
     </div>
   )

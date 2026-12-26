@@ -6,8 +6,6 @@ import logging
 import os
 import sys
 import threading
-from concurrent.futures import ProcessPoolExecutor
-from multiprocessing import get_context
 from pathlib import Path
 
 import numpy as np
@@ -137,6 +135,27 @@ def inspect(job):
     return results
 
 
+def measure(files):
+    """Fonts and glyph metrics of (path, source) files, without duplicates."""
+    from concurrent.futures import ProcessPoolExecutor      # Not available in browsers
+    from multiprocessing import get_context
+    workers = max(1, min(6, (os.cpu_count() or 2) - 2))
+    with ProcessPoolExecutor(workers, mp_context=get_context("spawn")) as pool:
+        found = [r for batch in pool.map(inspect, files, chunksize=4) for r in batch]
+    unique = {}
+    for font, table in found:                  # Bundled copies come first
+        unique.setdefault((font.family, font.style, font.italic, font.weight), (font, table))
+    ids, kept = set(), []
+    for font, table in unique.values():
+        if font.id not in ids:
+            ids.add(font.id)
+            kept.append((font, table))
+    kept.sort(key=lambda f: (f[0].family.lower(), f[0].italic, f[0].weight, f[0].style))
+    fonts = [f for f, _ in kept]
+    metrics = np.stack([t for _, t in kept])
+    return fonts, metrics
+
+
 class Catalog:
     def __init__(self):
         self._lock = threading.Lock()
@@ -151,6 +170,14 @@ class Catalog:
         return self
 
     def _load(self):
+        ready = BUNDLED / "index.npz"          # The static site ships its fonts already measured
+        if ready.exists():
+            with np.load(ready) as saved:
+                fonts = [Font(**f) for f in json.loads(str(saved["fonts"]))]
+                for font in fonts:
+                    font.path = str(BUNDLED / font.path)
+                self._set(fonts, saved["metrics"])
+            return
         files = font_files()
         stamp = hashlib.sha1(json.dumps(
             [VERSION, [(p, os.stat(p).st_mtime_ns) for p, _ in files]]).encode()).hexdigest()
@@ -163,20 +190,7 @@ class Catalog:
                     return
         except (OSError, KeyError, ValueError, TypeError):
             pass
-        workers = max(1, min(6, (os.cpu_count() or 2) - 2))
-        with ProcessPoolExecutor(workers, mp_context=get_context("spawn")) as pool:
-            found = [r for batch in pool.map(inspect, files, chunksize=4) for r in batch]
-        unique = {}
-        for font, table in found:              # Bundled copies come first
-            unique.setdefault((font.family, font.style, font.italic, font.weight), (font, table))
-        ids, kept = set(), []
-        for font, table in unique.values():
-            if font.id not in ids:
-                ids.add(font.id)
-                kept.append((font, table))
-        kept.sort(key=lambda f: (f[0].family.lower(), f[0].italic, f[0].weight, f[0].style))
-        fonts = [f for f, _ in kept]
-        metrics = np.stack([t for _, t in kept])
+        fonts, metrics = measure(files)
         cache.parent.mkdir(parents=True, exist_ok=True)
         part = cache.with_suffix(".part.npz")
         np.savez(part, stamp=stamp, metrics=metrics,

@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { api, provenanceUrl } from '../api'
+import { address, inBrowser } from '../backend'
 import { useStore } from '../state/store'
 import type { ExportFormat } from '../types'
 
@@ -36,6 +37,19 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
     }
   }
 
+  /** The browser engine has no address to link to, so its record is fetched first. */
+  function record(event: MouseEvent) {
+    if (!inBrowser) return
+    event.preventDefault()
+    address(provenanceUrl(doc.id)).then(({ url, release }) => {
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'provenance.json'
+      link.click()
+      setTimeout(release, 10_000)
+    }, (e) => setError(String(e)))
+  }
+
   return (
     <dialog ref={ref} onClose={onClose} aria-labelledby="export-title">
       <h2 id="export-title">Export</h2>
@@ -64,7 +78,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
           <small>A record of what changed is always embedded in the file either way.</small>
         </span>
       </label>
-      <p><a href={provenanceUrl(doc.id)} download="provenance.json">Download the provenance record</a></p>
+      <p><a href={provenanceUrl(doc.id)} download="provenance.json" onClick={record}>Download the provenance record</a></p>
       {error && <p className="warning" role="alert">{error}</p>}
       <div className="row-buttons end">
         <button onClick={onClose}>Close</button>

@@ -4,7 +4,8 @@ from functools import lru_cache
 from importlib import import_module
 
 ENGINES = {
-    "ocr": {"paddleocr": "ocr.engines.paddle:PaddleEngine"},
+    "ocr": {"paddleocr": "ocr.engines.paddle:PaddleEngine",
+            "onnx": "ocr.engines.onnx:OnnxEngine"},
     "fonts": {"synthesis": "ocr.engines.fontmatch:SynthesisMatcher"},
     "inpaint": {"texture": "ocr.engines.inpaint:TextureInpainter",
                 "telea": "ocr.engines.inpaint:TeleaInpainter"},

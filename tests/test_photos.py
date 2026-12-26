@@ -11,6 +11,7 @@ import pytest
 import photos
 from ocr import geometry as geo
 from ocr import registry
+from ocr.typography import refine
 from ocr.documents import png
 from test_visual import compare
 
@@ -47,3 +48,12 @@ def test_edit_in_a_photo(store, name):
     # The edit stays on its line.
     height = geo.size(np.array(region["quad"]))[1]
     assert rows[0] > line[1] - height and rows[-1] < line[3] + height
+
+
+@pytest.mark.parametrize("bottom", range(340, 372, 4))
+def test_loose_box_on_a_dark_table(bottom):
+    """The table behind the page must not be taken for paper, whatever the detector's margin."""
+    image = photos.make("shadow").image
+    page, *_ = refine(image, np.array([[111., 154], [1218, 130], [1223, bottom], [116, bottom + 24]]))
+    assert np.allclose([page[:, 0].min(), page[:, 0].max(), page[:, 1].min(), page[:, 1].max()],
+                       [154, 1188, 181, 335], atol=8)

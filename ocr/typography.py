@@ -210,7 +210,18 @@ def scan_line(image, quad, sag=0.0, pad_share=.25, target=44, most=3.0):
 
 def refine(image, quad):
     """Find the true baseline direction and ink outline of a detected line."""
-    _, alpha, _, _, scale, pad = scan_line(image, quad)
+    found, close = _outline(image, quad, .25), _outline(image, quad, .1)
+    if found is None or close is None:
+        return found or close
+    # The wider margin can take in the table behind a photographed page and mistake it for paper.
+    # The two outlines then disagree, and the closer look is right.
+    corners = lambda page: np.concatenate([page.min(0), page.max(0)])
+    apart = np.abs(corners(found[0]) - corners(close[0])).max()
+    return close if apart > .15 * geo.size(quad)[1] else found
+
+
+def _outline(image, quad, margin):
+    _, alpha, _, _, scale, pad = scan_line(image, quad, pad_share=margin)
     height = geo.size(quad)[1] * scale
     _, mask, stats = clean(alpha, pad * scale, height)
     if not len(stats):
