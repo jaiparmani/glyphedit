@@ -27,6 +27,8 @@ export interface Style {
   fit: 'none' | 'shrink'
   texture: boolean
   reuse: boolean
+  /** Bold and italic words keep their own weight and slant. */
+  mixed: boolean
 }
 
 export interface Region {
@@ -142,11 +144,18 @@ export interface Match {
   font: FontInfo
   score: number
   style: Style
+  /** The office font this one replaces letter for letter, if any. */
+  like: string | null
 }
 
 export interface Typography {
   style: Style
   matches: Match[]
+  /** False when no available font is a real match. */
+  sure: boolean
+  /** The line mixes weights or italics. */
+  mixed: boolean
+  words: { text: string; font: FontInfo }[]
   measured: { stroke: number; slant: number; blur: number; line_spacing: number }
 }
 

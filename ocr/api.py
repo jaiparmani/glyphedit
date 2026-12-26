@@ -30,6 +30,7 @@ class StyleIn(BaseModel):
     fit: Literal["none", "shrink"] = "none"
     texture: bool = True
     reuse: bool = True
+    mixed: bool = True
 
 
 Point = tuple[float, float]

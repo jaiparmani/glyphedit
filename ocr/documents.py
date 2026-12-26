@@ -8,7 +8,7 @@ import threading
 import unicodedata
 import uuid
 from collections import OrderedDict
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from io import BytesIO
 
@@ -22,7 +22,7 @@ from objects.pages import Objects
 
 from . import geometry as geo
 from . import layout, paint, registry, sensitive
-from .catalog import DATA, catalog
+from .catalog import DATA, EQUIVALENTS, catalog
 from .interfaces import Style
 
 MAX_BYTES = 100 * 1024 * 1024
@@ -31,6 +31,7 @@ MAX_PAGES = 200
 MAX_HISTORY = 200
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 EXACT_DPI = 200
+CLOSE = .56                                    # Font score that counts as a real match
 
 
 class Conflict(ValueError):
@@ -343,16 +344,57 @@ class Document:
             if self.folder.exists():
                 self._measured(n)
 
+    def _reading(self, n, lid):
+        """The fonts that could have printed a line, measured once."""
+        def make():
+            line = self._measured(n)[0][lid][0][0].line
+            return registry.get("fonts").read(line, catalog.ensure().fonts) if line.words else None
+        return cache.get((self.meta["id"], "reading", n, lid), make)
+
+    def _fonts(self, n, members):
+        """Fonts of some lines, with the help of similar lines around them."""
+        rows, _ = self._measured(n)
+        own = {m["id"] for m in members}
+        tall = np.median([geo.size(rows[i][1])[1] for i in own])
+        middle = np.mean([rows[i][1].mean(0) for i in own], 0)
+        near = sorted((abs(geo.size(quad)[1] / tall - 1) > .12, np.hypot(*(quad.mean(0) - middle)), i)
+                      for i, (found, quad, _) in rows.items() if i not in own and found[0].words)
+        others = (self._reading(n, i) for off, _, i in near if not off)
+        # The longest lines decide on the family. The rest only need a face for each word.
+        order = sorted(members, key=lambda m: -len(m["text"]))
+        known = {m["id"]: self._reading(n, m["id"]) for m in order[:3]}
+        if len(members) > 3:
+            likely = {f.family for r in known.values() if r for f in r.fits[:6]}
+            fonts = [f for f in catalog.ensure().fonts if f.family in likely]
+            for m in order[3:]:
+                line = rows[m["id"]][0][0].line
+                known[m["id"]] = registry.get("fonts").read(line, fonts, likely) \
+                    if line.words else None
+        return paint.identify([known[m["id"]] for m in members], others)
+
     def model(self, n, rid):
         def make():
             regions = {r["id"]: r for r in self.regions(n)}
             region = regions.get(rid)
             if region is None:
                 raise Missing("That text is no longer on the page. Detect text again.")
-            members = [regions[c] for c in region["children"]] \
-                if region["level"] == "paragraph" else [region]
             image = self.original(n)
-            built = paint.analyse(image, region, [(m["text"], np.array(m["quad"])) for m in members])
+            level, parent = region["level"], regions.get(region["parent"])
+            members = [regions[c] for c in region["children"]] if level == "paragraph" else [region]
+            place = None
+            if level == "word":                # One word says little about a font; its line does
+                place = parent["children"].index(rid)
+                if len(self._measured(n)[0][parent["id"]][0][0].words) != len(parent["children"]):
+                    place = None
+            if level == "word" and place is not None:
+                matches = [replace(m, faces=[[m.faces[0][place]]])
+                           for m in self.model(n, parent["id"]).matches]
+            elif level == "word":
+                matches = None
+            else:
+                matches = self._fonts(n, members)
+            built = paint.analyse(image, region, [(m["text"], np.array(m["quad"])) for m in members],
+                                  matches)
             rows, _ = self._measured(n)
             own = {m["id"] for m in members} | {region["parent"]}
             built.glyphs = paint.harvest(image, built,
@@ -398,29 +440,71 @@ class Document:
     def _on_page(self, n):
         return {e["region_id"]: e for e in self.edits(n)}
 
-    def _compose(self, n, skip=None, without=None):
-        edits = [e for e in self.edits(n) if e["region_id"] != skip]
+    def _flows(self, n, edits):
+        """Split edits into those that stand alone and those that share a line.
+
+        A changed word pushes the words after it along, so all changed words of a line are drawn
+        together: {line id: {word index: edit}}. Moved, wrapped or shrunk words stand alone.
+        """
+        alone, flows = [], {}
+        regions = {r["id"]: r for r in self.regions(n)} if edits else {}
+        for edit in edits:
+            region = regions[edit["region_id"]]
+            line = regions.get(region["parent"])
+            style = edit["style"]
+            if region["level"] == "word" and line and len(line["children"]) > 1 and \
+                    "\n" not in edit["text"] and not style["wrap"] and style["fit"] == "none" and \
+                    np.allclose(edit["quad"], region["quad"], atol=.05) and \
+                    len(self.model(n, line["id"]).rows[0].words) == len(line["children"]):
+                flows.setdefault(line["id"], {})[line["children"].index(region["id"])] = edit
+            else:
+                alone.append(edit)
+        return alone, flows
+
+    def _draw(self, n, edits, out):
+        """Draw edits onto page pixels. Returns {region id: Painted} for what was drawn."""
+        image, (_, avoid) = self.original(n), self._measured(n)
+        alone, flows = self._flows(n, edits)
+        regions = {r["id"]: r for r in self.regions(n)}
+        done = {}
+
+        def place(painted, ids):
+            if painted:
+                h, w = painted.pixels.shape[:2]
+                out[painted.y:painted.y+h, painted.x:painted.x+w] = painted.pixels
+                done.update(dict.fromkeys(ids, painted))
+        for edit in alone:
+            place(paint.paint(image, self.model(n, edit["region_id"]), edit["text"],
+                              np.array(edit["quad"]), Style(**edit["style"]), avoid, out),
+                  [edit["region_id"]])
+        moved = {e["region_id"] for e in alone}
+        for lid, words in flows.items():
+            model, changes = self.model(n, lid), {}
+            for k, edit in words.items():
+                own, style = self.model(n, edit["region_id"]).style, Style(**edit["style"])
+                same = paint._default(style, self.model(n, edit["region_id"])) and \
+                    abs(style.baseline - own.baseline) < .02 and style.texture and style.reuse
+                changes[k] = paint.Change(edit["text"], None if same else style,
+                                          0.0 if same else style.baseline - own.baseline)
+            holes = {i for i, c in enumerate(regions[lid]["children"]) if c in moved}
+            place(paint.paint(image, model, None, model.quad, model.style, avoid, out, changes,
+                              holes), [e["region_id"] for e in words.values()])
+        return done
+
+    def _compose(self, n, edits=None, without=None):
+        """The page with edits (the saved ones by default) and what was drawn for them."""
+        edits = self.edits(n) if edits is None else edits
         moved = self.objects.edits(n)
         if not edits and not moved and without is None:
-            return self.original(n)
+            return self.original(n), {}
         key = hashlib.sha1(json.dumps([edits, moved, without],
                                       sort_keys=True).encode()).hexdigest()
 
         def make():
-            image = self.original(n)
-            out = self.objects.pixels(n, image, without).copy()
-            if not edits:
-                out.setflags(write=False)
-                return out
-            _, avoid = self._measured(n)
-            for edit in edits:
-                done = paint.paint(image, self.model(n, edit["region_id"]), edit["text"],
-                                   np.array(edit["quad"]), Style(**edit["style"]), avoid, out)
-                if done:
-                    h, w = done.pixels.shape[:2]
-                    out[done.y:done.y+h, done.x:done.x+w] = done.pixels
+            out = self.objects.pixels(n, self.original(n), without).copy()
+            done = self._draw(n, edits, out) if edits else {}
             out.setflags(write=False)
-            return out
+            return out, done
         return pixel_cache.get((self.meta["id"], "page", n, key), make)
 
     def current(self, n, without=None):
@@ -433,16 +517,35 @@ class Document:
                     (self.meta["id"], "exact", n, revision, state),
                     lambda: self.objects.pixels(n, None, without)
                     if self.objects.edits(n) or without else self._render(n, revision))
-            return self._compose(n, without=without)
+            return self._compose(n, without=without)[0]
 
     def preview(self, n, rid, text, quad, style):
         with self.lock:
             if self.page(n)["mode"] == "exact":
                 raise ValueError("Preview is not available for original PDF text.")
-            _, model, text, quad, style = self._checked(n, rid, text, quad, style)
-            _, avoid = self._measured(n)
-            return paint.paint(self.original(n), model, text, quad, style, avoid,
-                               self._compose(n, skip=rid))
+            region, _, text, quad, style = self._checked(n, rid, text, quad, style)
+            edit = self._record(n, region, text, quad, style)
+            # Compare with the page on screen, which shows the saved version of this edit. Its
+            # ink has to go too where the new version no longer covers it.
+            shown, before = self._compose(n)
+            edits = [e for e in self.edits(n) if e["region_id"] != rid] + [edit]
+            page = self.objects.pixels(n, self.original(n), None).copy()
+            after = self._draw(n, edits, page)
+            mine = after.get(rid)
+            parts = [p for p in (mine, before.get(rid)) if p]
+            if not parts:
+                return None
+            x0, y0 = min(p.x for p in parts), min(p.y for p in parts)
+            x1 = max(p.x + p.pixels.shape[1] for p in parts)
+            y1 = max(p.y + p.pixels.shape[0] for p in parts)
+            return paint.Painted(page[y0:y1, x0:x1].copy(), x0, y0, bool(mine and mine.overflow),
+                                 mine.reused if mine else 1.0)
+
+    @staticmethod
+    def _record(n, region, text, quad, style):
+        return dict(region_id=region["id"], page=n, original_text=region["text"], text=text,
+                    quad=[[round(float(v), 3) for v in p] for p in quad], style=asdict(style),
+                    font=catalog.get(style.font_id).public())
 
     def typography(self, n, rid):
         with self.lock:
@@ -451,9 +554,14 @@ class Document:
             model = self.model(n, rid)
             _, avoid = self._measured(n)
             paint.background(self.original(n), model, avoid)   # Makes the first preview instant
-            return dict(style=asdict(model.style), measured=model.measured, matches=[
-                dict(font=m.font.public(), score=round(m.score, 4), style=asdict(m.style))
-                for m in model.matches])
+            faces = lambda m: [f for row in m.faces for f in (row if isinstance(row, list) else [row])]
+            sure = model.matches[0].score >= CLOSE
+            return dict(
+                style=asdict(model.style), measured=model.measured, sure=sure,
+                mixed=len({f.id for f in faces(model.matches[0])}) > 1,
+                matches=[dict(font=m.font.public(), score=round(m.score, 4), style=asdict(m.style),
+                              like=EQUIVALENTS.get(m.font.family)) for m in model.matches],
+                words=[dict(text=w.text, font=w.face.public()) for r in model.rows for w in r.words])
 
     # History --------------------------------------------------------------------------------
 
@@ -478,13 +586,10 @@ class Document:
             if self.page(n)["mode"] == "exact":
                 return self._edit_exact(n, rid, text)
             region, model, text, quad, style = self._checked(n, rid, text, quad, style)
-            _, avoid = self._measured(n)
-            paint.paint(self.original(n), model, text, quad, style, avoid)  # Fail before saving
             edits = dict(self.snapshot["edits"])
-            edits[f"{n}:{rid}"] = dict(
-                region_id=rid, page=n, original_text=region["text"], text=text,
-                quad=[[round(float(v), 3) for v in p] for p in quad], style=asdict(style),
-                font=catalog.get(style.font_id).public(), time=now())
+            edits[f"{n}:{rid}"] = self._record(n, region, text, quad, style) | dict(time=now())
+            # Drawing first means that an edit that fails is never saved.
+            self._compose(n, [e for e in edits.values() if e["page"] == n])
             self._push(_label(region["text"], text), n, edits)
 
     def _edit_exact(self, n, rid, text):

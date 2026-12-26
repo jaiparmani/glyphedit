@@ -37,6 +37,16 @@ export function Matches({ session }: { session: Session }) {
       <h3 id="match-title">Closest fonts</h3>
       {measuring && <p className="hint" role="status">Matching the font…</p>}
       {typography && typography.matches.length === 0 && <p className="hint">No close match. Pick a font below.</p>}
+      {typography && typography.matches.length > 0 && !typography.sure && (
+        <p className="warning" role="status" data-testid="font-unsure">
+          The original font is not available here. These are the nearest; compare before saving.
+        </p>
+      )}
+      {typography?.mixed && (
+        <p className="hint" data-testid="font-mixed">
+          This line mixes styles. Each word keeps its own: {[...new Set(typography.words.map((w) => w.font.style))].join(', ')}.
+        </p>
+      )}
       <ol className="matches">
         {typography?.matches.map((match) => (
           <li key={match.font.id}>
@@ -47,6 +57,7 @@ export function Matches({ session }: { session: Session }) {
             >
               <span className="meta">
                 <b>{match.font.family}</b> {match.font.style}
+                {match.like && <small className="like">same shapes as {match.like}</small>}
                 <small>{Math.round(match.score <= 1 ? match.score * 100 : match.score)}%</small>
               </span>
               <Specimen fontId={match.font.id} text={sample} />

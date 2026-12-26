@@ -9,8 +9,9 @@ from . import geometry as geo
 from . import registry
 from . import typography as typo
 from .catalog import CHAR_INDEX, catalog
+from .engines import fontmatch
 from .engines.render import advances, coverage, soften, warp
-from .interfaces import Finish, Placed, Style
+from .interfaces import Finish, Match, Placed, Style
 
 SPRITE = 3.0                                   # Sprite pixels per rectified pixel
 
@@ -24,6 +25,7 @@ class Printed:
     top: float
     bottom: float
     row: int
+    face: object = None                        # Font this word is printed in, once matched
 
 
 @dataclass
@@ -51,7 +53,7 @@ class Model:
     ink: np.ndarray
     sag: float = 0.0
     light: float = 0.0                         # How strongly shadows on the paper reach the ink
-    glyphs: dict = field(default_factory=dict)
+    glyphs: dict = field(default_factory=dict)  # (font id, character): Glyph
     paper: tuple | None = None                 # Text-free background, see background()
     measured: dict = field(default_factory=dict)
 
@@ -89,11 +91,11 @@ def rows_of(image, quad, lines, sag=0.0):
     return rows
 
 
-def _baseline(row, font, size):
+def _baseline(row, size):
     """Baseline that best explains where the words sit, in region pixels."""
-    table = catalog.metrics[catalog.row[font.id]]
     values = []
     for word in row.words:
+        table = catalog.metrics[catalog.row[word.face.id]]
         known = [CHAR_INDEX[c] for c in word.text if c in CHAR_INDEX]
         if known:
             values += [word.top + size * table[known, 3].max(),
@@ -101,7 +103,57 @@ def _baseline(row, font, size):
     return float(np.median(values)) if values else row.y + row.line.height * row.k * .8
 
 
-def analyse(image, region, lines):
+def identify(lines, others=(), top=5):
+    """Find the font of a region's lines. `others` yields readings of similar lines nearby.
+
+    Returns matches, best first. The `faces` of a match list the font of every word, by line.
+    """
+    matcher, fonts = registry.get("fonts"), catalog.ensure().fonts
+    known = [matcher.read(line, fonts) if isinstance(line, typo.Line) else line for line in lines]
+    readings = [r for r in known if r]
+    if not readings:
+        raise ValueError("No font covers the characters in this text.")
+    # The richest line carries the most evidence. The others and the page add theirs.
+    readings.sort(key=lambda r: -r.evidence)
+    votes = list(readings[1:4])
+    for other in others:
+        if len(votes) >= 4:
+            break
+        ranked = matcher.settle(readings[0], votes)
+        if len(ranked) > 1 and ranked[1].total - ranked[0].total > 25 or \
+                len(ranked) > 1 and votes and ranked[1].total - ranked[0].total > 12:
+            break                              # Already clear
+        if other:
+            votes.append(other)
+    matches = []
+    for fit in matcher.settle(readings[0], votes)[:top]:
+        own = [next((f for f in r.fits if f.family == fit.family), None) if r else None
+               for r in known]
+        found = [f for f in own if f]
+        faces, letters = [], {}
+        for f in found:
+            for face in f.faces:
+                letters[face.id] = letters.get(face.id, 0) + 1
+        usual = catalog.get(max(letters, key=letters.get))
+        for f in own:
+            faces.append(f.faces if f else usual)
+        matches.append(Match(usual, fontmatch.score(np.median([f.loss for f in found])),
+                             float(np.median([f.size for f in found])),
+                             float(np.median([f.spacing for f in found])),
+                             float(np.median([f.stretch for f in found])), fit.baseline, faces))
+    return matches
+
+
+def _main(match, rows):
+    """The face of a match that covers most letters."""
+    count = {}
+    for row, faces in zip(rows, match.faces):
+        for word, face in zip(row.words, faces if isinstance(faces, list) else [faces] * 999):
+            count[face.id] = count.get(face.id, 0) + len(word.text)
+    return catalog.get(max(count, key=count.get)) if count else match.font
+
+
+def analyse(image, region, lines, matches=None):
     """Build the model for a region from its lines, given as (text, quad)."""
     catalog.ensure()
     quad = geo.as_quad(region["quad"])
@@ -111,36 +163,66 @@ def analyse(image, region, lines):
     samples = [r.line for r in rows if r.words]
     if not samples:
         raise ValueError("No printed text could be measured here.")
-    # Start from the richest line; it carries the most evidence about the font.
+    if matches is None:
+        matches = identify([r.line if r.words else None for r in rows])
+        unit = 1.0
+    else:                                      # Measured on the page, in page pixels
+        unit = 1 / float(np.median([r.k for r in rows]))
     samples.sort(key=lambda l: -len(l.text))
-    matches = registry.get("fonts").rank(samples[:3], catalog.fonts, 5)
-    if not matches:
-        raise ValueError("No font covers the characters in this text.")
     ink = np.median([s.ink for s in samples], 0)
-    k = float(np.median([r.k for r in rows]))
-    styles = []
-    for match in matches:
+    k = float(np.median([r.k for r in rows])) * unit
+    styles, matches = [], [replace(m) for m in matches]
+    for match in reversed(matches):            # The best match comes last and sets the faces
+        for row, faces in zip(rows, match.faces):
+            for i, word in enumerate(row.words):
+                word.face = faces[min(i, len(faces) - 1)] if isinstance(faces, list) else faces
+        match.font = _main(match, rows)
         size = match.size * k
-        bases = [_baseline(r, match.font, size) for r in rows]
+        bases = [_baseline(r, size) for r in rows]
         gap = float(np.median(np.diff(bases))) if len(bases) > 1 else size * 1.2
         spacing = match.letter_spacing * k
-        styles.append(Style(match.font.id, round(size, 2), _hex(ink),
+        match.style = Style(match.font.id, round(size, 2), _hex(ink),
                             round(spacing, 2) if abs(spacing) > .004 * size else 0.0,
                             round(gap, 2), round(bases[0], 2), region["align"],
-                            round(match.stretch, 4)))
-        match.style = styles[-1]
-    font = matches[0].font
+                            round(match.stretch, 4))
+        styles.append(match.style)
+    style = matches[0].style
     for row in rows:
-        row.baseline = _baseline(row, font, styles[0].size)
+        row.baseline = _baseline(row, style.size)
     insets = (max(0.0, min(w.x0 for r in rows for w in r.words)),
               max(0.0, width - max(w.x1 for r in rows for w in r.words)))
-    model = Model(quad, width, height, rows, styles[0], matches, Finish(), insets, ink, sag)
+    model = Model(quad, width, height, rows, style, matches, Finish(), insets, ink, sag)
     model.light = _lighting(image, model)
-    model.finish = _calibrate(image, model, font)
+    model.finish = _calibrate(image, model)
     model.measured = dict(blur=round(model.finish.blur, 2), slant=round(_slant(samples[0]), 1),
                           stroke=round(_stroke(samples[0]) * k, 2),
-                          line_spacing=styles[0].line_height if len(rows) > 1 else None)
+                          line_spacing=style.line_height if len(rows) > 1 else None)
     return model
+
+
+def face_for(model, style, source):
+    """The font for new text that takes the place of the printed word `source`.
+
+    A line can mix weights and italics. They survive when another font is chosen, unless the
+    user turns that off.
+    """
+    chosen = catalog.get(style.font_id)
+    if source is None or not style.mixed:
+        return chosen
+    for match in model.matches:
+        if match.font.id == chosen.id:
+            faces = match.faces[source.row]
+            i = next((i for i, w in enumerate(model.rows[source.row].words) if w is source), 0)
+            return faces[min(i, len(faces) - 1)] if isinstance(faces, list) else faces
+    usual, own = model.matches[0].font, source.face
+    if own.id == usual.id:
+        return chosen
+    weight = max(own.weight, chosen.weight) if own.weight > usual.weight else \
+        min(own.weight, chosen.weight) if own.weight < usual.weight else chosen.weight
+    italic = own.italic if own.italic != usual.italic else chosen.italic
+    family = [f for f in catalog.fonts if f.family == chosen.family]
+    return min(family, key=lambda f: (f.italic != italic, abs(f.weight - weight),
+                                      f.style != chosen.style, len(f.style)))
 
 
 def _lighting(image, model):
@@ -192,7 +274,7 @@ def _stroke(line):
     return float(np.median(distance[ridge]) * 2 / line.scale) if ridge.any() else 0.0
 
 
-def _calibrate(image, model, font):
+def _calibrate(image, model):
     """Find the blur and ink gain that turn drawn words into the scanned ones."""
     style = model.style
     trials = []
@@ -202,7 +284,7 @@ def _calibrate(image, model, font):
         sub = geo.sub_quad(model.quad, word.x0, word.top, word.x1, word.bottom, model.sag)
         seen, _, _ = typo.separate(geo.rectify(image, sub, pad), model.ink)
         k = 4
-        alpha, _ = coverage([(word.text, 0)], font, style.size * k, style.letter_spacing * k,
+        alpha, _ = coverage([(word.text, 0)], word.face, style.size * k, style.letter_spacing * k,
                             style.stretch)
         solid = alpha > .4
         rows, cols = np.flatnonzero(solid.any(1)), np.flatnonzero(solid.any(0))
@@ -252,35 +334,57 @@ class Glyph:
     top: float                                 # Ink offset from the baseline (negative is up)
     width: float
     likeness: float
+    heavy: float = 0.0                         # Log of its ink relative to the matched font
 
 
 def harvest(image, model, neighbours):
-    """Collect clean single letters printed in this style.
+    """Collect clean single letters printed in this style, for each face of the region.
 
     `neighbours` are (rows, quad) of other lines that may share the style. Every letter is
     checked against the matched font, so misread text and other styles are left out.
     """
-    font, style = model.matches[0].font, model.style
-    table = catalog.metrics[catalog.row[font.id]]
-    found = {}
+    style = model.style
+    faces = {w.face.id: w.face for r in model.rows for w in r.words}
+    found, usual = {}, {}
     for rows, quad, sag in [(model.rows, model.quad, model.sag), *neighbours]:
         for row in rows:
-            ratio = 1.0
-            if quad is not model.quad:
-                size = _size(row, table)
-                if not size or abs(size / style.size - 1) > .05 or \
-                        np.abs(row.line.ink - model.ink).max() > 45:
+            for face in faces.values():
+                own = quad is model.quad
+                words = [w for w in row.words if not own or w.face.id == face.id]
+                if not words or all((face.id, c) in found and found[face.id, c].likeness > .97
+                                    for w in words for c in w.text):
                     continue
-                ratio = style.size / size
-            base = _baseline(row, font, style.size / ratio)
-            for word in row.words:
-                if all(c in found and found[c].likeness > .95 for c in word.text):
+                ratio, base = 1.0, row.baseline
+                if not own:
+                    size = _size(row, catalog.metrics[catalog.row[face.id]])
+                    if not size or abs(size / style.size - 1) > .05 or \
+                            np.abs(row.line.ink - model.ink).max() > 45:
+                        continue
+                    ratio = style.size / size
+                    table = catalog.metrics[catalog.row[face.id]]
+                    ends = [v for w in words for ids in [[CHAR_INDEX[c] for c in w.text
+                                                          if c in CHAR_INDEX]] if ids
+                            for v in (w.top + size * table[ids, 3].max(),
+                                      w.bottom + size * table[ids, 4].min())]
+                    base = float(np.median(ends)) if ends else 0.0
+                    if not np.isfinite(base):
+                        continue
+                if own:
+                    usual.setdefault(face.id, [])
+                elif not usual.get(face.id):
                     continue
-                for char, glyph in _letters(image, quad, word, base, font, table,
-                                            style.size, ratio, row.line.ink, sag, style.stretch):
-                    known = found.get(char)
-                    if known is None or glyph.likeness > known.likeness:
-                        found[char] = glyph
+                for word in words:
+                    for char, glyph in _letters(image, quad, word, base, face, style, ratio,
+                                                row.line.ink, sag, model.finish):
+                        # A letter of another weight has the right outline but too much or too
+                        # little ink, compared with the letters of the region itself.
+                        if own:
+                            usual[face.id].append(glyph.heavy)
+                        elif abs(glyph.heavy - np.median(usual[face.id])) > .12:
+                            continue
+                        known = found.get((face.id, char))
+                        if known is None or glyph.likeness > known.likeness:
+                            found[face.id, char] = glyph
     return found
 
 
@@ -315,8 +419,10 @@ def _size(row, table):
     return float(-(m * y).sum() / max(1e-9, (m ** 2).sum()))
 
 
-def _letters(image, quad, word, base, font, table, size, ratio, ink, sag, stretch):
+def _letters(image, quad, word, base, font, style, ratio, ink, sag, finish):
     """Split a word whose letters do not touch. Yields (character, Glyph)."""
+    table = catalog.metrics[catalog.row[font.id]]
+    size, stretch = style.size, style.stretch
     ids = [CHAR_INDEX.get(c) for c in word.text]
     if None in ids:
         return
@@ -359,13 +465,17 @@ def _letters(image, quad, word, base, font, table, size, ratio, ink, sag, stretc
         drawn = cv2.resize(drawn[r[0]:r[-1]+1, c[0]:c[-1]+1], (b - a, rows[-1] + 1 - rows[0]),
                            interpolation=cv2.INTER_AREA if len(c) > b - a else cv2.INTER_LINEAR)
         own_ink = ink[rows[0]-y0:rows[-1]+1-y0, a-x0:b-x0]
+        if finish.blur > .05:
+            drawn = cv2.GaussianBlur(drawn, (0, 0), finish.blur * SPRITE)
+        drawn = np.clip(drawn * finish.gain, 0, 1)
         p, q = (cv2.GaussianBlur(m, (0, 0), 1.8) for m in (own_ink, drawn))
         likeness = float((p * q).sum() / np.sqrt((p ** 2).sum() * (q ** 2).sum() + 1e-6))
         if likeness < .86:
             continue
+        heavy = float(np.log(max(own_ink.sum(), 1e-6) / max(drawn.sum(), 1e-6)))
         top = (word.top - base - pad) * ratio + y0 / SPRITE
         yield char, Glyph(ink, float(table[index, 1]) * size * stretch - (a - x0) / SPRITE, float(top),
-                          width, likeness)
+                          width, likeness, heavy)
 
 
 # Layout -------------------------------------------------------------------------------------
@@ -374,12 +484,25 @@ def _letters(image, quad, word, base, font, table, size, ratio, ink, sag, stretc
 @dataclass
 class Token:
     text: str
-    width: float                               # From pen origin to the next word gap
-    kept: Printed | None = None
+    width: float                               # Ink width
+    style: Style
+    font: object
+    source: Printed | None = None              # The printed word whose place it takes
+    kept: Printed | None = None                # Set when the word itself did not change
     glyphs: list | None = None                 # (Glyph, x offset)
     lead: float = 0.0                          # Pen origin to ink left edge
     x: float = 0.0
     row: int = 0
+    rise: float = 0.0                          # Baseline shift chosen for this word
+    hidden: bool = False                       # Drawn elsewhere, but still takes up room
+
+
+@dataclass
+class Change:
+    """New text for one word of a line. The style is None to match the line."""
+    text: str
+    style: Style | None = None
+    rise: float = 0.0
 
 
 def _default(style, model):
@@ -387,33 +510,73 @@ def _default(style, model):
     auto = model.style
     return (style.font_id == auto.font_id and abs(style.size - auto.size) < .02 * auto.size and
             style.color.lower() == auto.color and abs(style.stretch - auto.stretch) < .005 and
-            abs(style.letter_spacing - auto.letter_spacing) < .01 * auto.size)
+            abs(style.letter_spacing - auto.letter_spacing) < .01 * auto.size and
+            style.mixed == auto.mixed)
 
 
-def _build(text, kept, reuse, model, style, font, renderer):
-    if kept is not None:
-        return Token(text, kept.x1 - kept.x0, kept)
-    if reuse:
-        letters = [c for c in text if c.isalnum()]
-        if letters and all(c in model.glyphs for c in letters):
-            table = catalog.metrics[catalog.row[font.id]]
-            pens = advances(text, font)
-            x, placed = 0.0, []
-            for i, char in enumerate(text):
-                step = ((pens[i+1] - pens[i]) * style.size + style.letter_spacing) * style.stretch
-                glyph = model.glyphs.get(char)
-                if glyph:
-                    placed.append((glyph, x))
-                    ink = (table[CHAR_INDEX[char], 2] - table[CHAR_INDEX[char], 1]) \
-                        * style.size * style.stretch
-                    step += glyph.width - ink  # Follow the printed letter's own width
-                else:
-                    placed.append((char, x))
-                x += step
-            lead = _lead(text, font, style)
-            return Token(text, x - style.letter_spacing - lead, None, placed, lead)
+def _plan(text, model, changes=None, holes=()):
+    """Pair every new word with the printed word it keeps or replaces.
+
+    Returns rows of (text, source, unchanged, Change or None, hidden).
+    """
+    old = [w for r in model.rows for w in r.words]
+    if changes is not None:                    # Single words of a line were edited
+        row = []
+        for i, word in enumerate(old):
+            change = changes.get(i)
+            if change is None:
+                row.append((word.text, word, True, None, i in holes))
+            else:
+                row += [(t, word, False, change, False) for t in change.text.split()]
+        return [row]
+    rows = [row.split() for row in text.split("\n")]
+    flat = [w for row in rows for w in row]
+    pairs = [(None, False)] * len(flat)
+    for kind, a0, a1, b0, b1 in SequenceMatcher(
+            None, [w.text for w in old], flat, False).get_opcodes():
+        for j in range(b0, b1):
+            if kind == "equal":
+                pairs[j] = (old[a0 + j - b0], True)
+            elif kind == "replace":
+                pairs[j] = (old[min(a0 + j - b0, a1 - 1)], False)
+    out, at = [], 0
+    for row in rows:
+        out.append([(t, *pairs[at + i], None, False) for i, t in enumerate(row)])
+        at += len(row)
+    return out
+
+
+def _token(text, source, same, change, hidden, near, model, style, renderer):
+    """Prepare one word. `near` is the token before it, whose look new words share."""
+    if change and change.style:
+        style = change.style
+    font = face_for(model, style, source or (near.source if near else None) or
+                    next((w for r in model.rows for w in r.words), None))
+    reuse = style.reuse and _default(style, model)
+    rise = change.rise if change else 0.0
+    if hidden or same and reuse:
+        return Token(text, source.x1 - source.x0, style, font, source, source, hidden=hidden)
     lead = _lead(text, font, style)
-    return Token(text, renderer.advance(text, style, font) - lead, None, None, lead)
+    letters = [c for c in text if c.isalnum()]
+    if reuse and letters and all((font.id, c) in model.glyphs for c in letters):
+        table = catalog.metrics[catalog.row[font.id]]
+        pens = advances(text, font)
+        x, placed = 0.0, []
+        for i, char in enumerate(text):
+            step = ((pens[i+1] - pens[i]) * style.size + style.letter_spacing) * style.stretch
+            glyph = model.glyphs.get((font.id, char))
+            if glyph:
+                placed.append((glyph, x))
+                ink = (table[CHAR_INDEX[char], 2] - table[CHAR_INDEX[char], 1]) \
+                    * style.size * style.stretch
+                step += glyph.width - ink      # Follow the printed letter's own width
+            else:
+                placed.append((char, x))
+            x += step
+        drift = x - (pens[-1] * style.size + len(text) * style.letter_spacing) * style.stretch
+        return Token(text, _extent(text, font, style) + drift, style, font, source, None, placed,
+                     lead, rise=rise)
+    return Token(text, _extent(text, font, style), style, font, source, None, None, lead, rise=rise)
 
 
 def _lead(text, font, style):
@@ -422,49 +585,83 @@ def _lead(text, font, style):
     return float(np.nan_to_num(bearing)) * style.size * style.stretch
 
 
-def _bearings(left, right, style, font):
-    """White space the font leaves after one word and before the next."""
+def _extent(text, font, style):
+    """Ink width of a word: its advance without the white space at either end."""
+    index = CHAR_INDEX.get(text[-1])
     table = catalog.metrics[catalog.row[font.id]]
+    tail = table[index, 0] - table[index, 2] if index is not None else 0
+    advance = (advances(text, font)[-1] * style.size +
+               max(0, len(text) - 1) * style.letter_spacing) * style.stretch
+    return advance - _lead(text, font, style) - \
+        float(np.nan_to_num(tail)) * style.size * style.stretch
+
+
+def _bearings(left, right, a_font, b_font, a_style, b_style):
+    """White space the fonts leave after one word and before the next."""
     a, b = CHAR_INDEX.get(left[-1]), CHAR_INDEX.get(right[0])
-    after = table[a, 0] - table[a, 2] if a is not None else 0
-    before = table[b, 1] if b is not None else 0
-    return float(np.nan_to_num(after) + np.nan_to_num(before)) * style.size * style.stretch
+    one, two = (catalog.metrics[catalog.row[f.id]] for f in (a_font, b_font))
+    after = one[a, 0] - one[a, 2] if a is not None else 0
+    before = two[b, 1] if b is not None else 0
+    return float(np.nan_to_num(after)) * a_style.size * a_style.stretch + \
+        float(np.nan_to_num(before)) * b_style.size * b_style.stretch
 
 
-def _spacer(model, style, font, renderer):
-    """Return a function giving the ink gap between two words."""
-    if _default(style, model):
-        seen = [b.x0 - a.x1 - _bearings(a.text, b.text, style, font)
-                for r in model.rows for a, b in zip(r.words, r.words[1:])]
-    else:
-        seen = []
-    space = float(np.median(seen)) if seen else (
-        renderer.advance(" ", style, font) + 2 * style.letter_spacing * style.stretch)
-    return lambda a, b: max(.08 * style.size, space + _bearings(a.text, b.text, style, font))
+class _Spacer:
+    """Gaps between words. Printed gaps are kept, also wide ones that act as tabs."""
+
+    def __init__(self, model, style, font, renderer):
+        self.model, self.scale = model, style.size / model.style.size
+        auto = model.style
+        self.next, seen = {}, []
+        for row in model.rows:
+            for a, b in zip(row.words, row.words[1:]):
+                self.next[id(a)] = b
+                seen.append(b.x0 - a.x1 - _bearings(a.text, b.text, a.face, b.face, auto, auto))
+        natural = renderer.advance(" ", auto, model.matches[0].font) + \
+            2 * auto.letter_spacing * auto.stretch
+        close = [g for g in seen if g < max(2.2 * natural, .9 * auto.size)]
+        spaced = style.letter_spacing == auto.letter_spacing and style.stretch == auto.stretch
+        own = renderer.advance(" ", style, font) + 2 * style.letter_spacing * style.stretch
+        usual = float(np.median(close)) if close else natural
+        self.usual = usual * self.scale if spaced and (
+            font.family == model.matches[0].font.family) else own
+        self.limit = max(2.2 * usual, .9 * auto.size)
+
+    def _printed(self, a, b):
+        """The gap on the page if these two words take the places of neighbours."""
+        if a.source is None or b.source is None or self.next.get(id(a.source)) is not b.source:
+            return None
+        auto = self.model.style
+        return b.source.x0 - a.source.x1 - _bearings(
+            a.source.text, b.source.text, a.source.face, b.source.face, auto, auto)
+
+    def tab(self, a, b):
+        """Where the next word starts if a wide gap, as in a table, comes before it."""
+        gap = self._printed(a, b)
+        return b.source.x0 if gap is not None and gap > self.limit else None
+
+    def __call__(self, a, b):
+        gap = self._printed(a, b)
+        gap = self.usual if gap is None or gap > self.limit else gap * self.scale
+        edge = _bearings(a.text, b.text, a.font, b.font, a.style, b.style)
+        return max(.08 * min(a.style.size, b.style.size), gap + edge)
 
 
-def lay_out(text, quad, style, model, font, renderer):
+def lay_out(text, quad, style, model, renderer, changes=None, holes=()):
     """Choose lines and word positions. Returns tokens and whether they overflow."""
     width, height = geo.size(quad)
     same_box = abs(width - model.width) < .5 and abs(height - model.height) < .5
     reuse = style.reuse and _default(style, model)
-    old = [w for r in model.rows for w in r.words]
-    new_rows = [row.split() for row in text.split("\n")]
-    flat = [w for row in new_rows for w in row]
-    kept = {}
-    if reuse:
-        for block in SequenceMatcher(None, [w.text for w in old], flat, False).get_matching_blocks():
-            for k in range(block.size):
-                kept[block.b + k] = old[block.a + k]
-    space = _spacer(model, style, font, renderer)
+    space = _Spacer(model, style, catalog.get(style.font_id), renderer)
     left, right = model.insets
     room = max(1.0, width - left - right)
-    lines, at = [], 0
-    for number, row in enumerate(new_rows):
+    lines, near = [], None
+    plan = _plan(text, model, changes, holes)
+    for number, row in enumerate(plan):
         tokens = []
-        for word in row:
-            tokens.append(_build(word, kept.get(at), reuse, model, style, font, renderer))
-            at += 1
+        for item in row:
+            near = _token(*item, near, model, style, renderer)
+            tokens.append(near)
         if not style.wrap:
             lines.append((tokens, number, True))
             continue
@@ -478,7 +675,7 @@ def lay_out(text, quad, style, model, font, renderer):
             used += step
         lines.append((current, number, True))
     overflow = False
-    wrapped = len(lines) != len(new_rows)
+    wrapped = len(lines) != len(plan)
     out = []
     for i, (tokens, number, last) in enumerate(lines):
         if not tokens:
@@ -498,6 +695,10 @@ def lay_out(text, quad, style, model, font, renderer):
         if printed and printed.words and align in ("left", "justify") and \
                 style.align == model.style.align:
             x = printed.words[0].x0
+            if tokens[0].source is printed.words[0] and not tokens[0].kept:
+                # Line up the pen, not the ink: "J" and "H" leave different white space.
+                old = printed.words[0]
+                x += tokens[0].lead - _lead(old.text, old.face, model.style)
         if align == "justify" and len(tokens) > 1 and (not last or (
                 full if printed else i < len(lines) - 1)):
             usual = sum(gaps) / len(gaps)
@@ -512,12 +713,16 @@ def lay_out(text, quad, style, model, font, renderer):
         elif align == "right":
             x = width - right - natural
         stay = in_place and align != "justify"
-        for token, gap in zip(tokens, [*gaps, 0]):
+        for k, token in enumerate(tokens):
+            if k and align == "left" and same_box:
+                tab = space.tab(tokens[k-1], token)
+                if tab is not None:            # Columns stay where they are while there is room
+                    x = max(x, tab)
             if stay and align == "left" and token.kept in printed.words and \
                     abs(token.kept.x0 - x) < .04 * style.size:
                 x = token.kept.x0              # Absorb tiny shifts so the word stays untouched
             token.x, token.row = x, i
-            x += token.width + gap
+            x += token.width + (gaps[k] if k < len(gaps) else 0)
         end = tokens[-1].x + tokens[-1].width
         overflow |= end > width + 1 or tokens[0].x < -1
         out += tokens
@@ -609,20 +814,21 @@ def _paste(canvas, alpha, x, y, origin):
         np.maximum(view, moved[y0-iy:y1-iy, x0-ix:x1-ix], out=view)
 
 
-def paint(image, model, text, quad, style, avoid, onto=None):
-    """Render one edit over `onto` (the original by default). Measurements use the original."""
+def paint(image, model, text, quad, style, avoid, onto=None, changes=None, holes=()):
+    """Render one edit over `onto` (the original by default). Measurements use the original.
+
+    With `changes`, {word index: Change}, single words of a line are replaced and the words
+    after them move along. `holes` are words of the line that are drawn separately.
+    """
     onto = image if onto is None else onto
     renderer = registry.get("render")
     quad = geo.as_quad(quad)
-    font = catalog.get(style.font_id)
-    unsupported = sorted({c for c in text if not c.isspace() and c in CHAR_INDEX and np.isnan(
-        catalog.metrics[catalog.row[font.id]][CHAR_INDEX[c], 0])} |
-        {c for c in text if not c.isspace() and c not in CHAR_INDEX})
-    if unsupported:
-        raise ValueError(f"{font.family} has no {' '.join(unsupported[:8])}. Choose another font.")
     if style.fit == "shrink":
-        style = _shrink(text, quad, style, model, font, renderer)
-    tokens, overflow = lay_out(text, quad, style, model, font, renderer)
+        style = _shrink(text, quad, style, model, renderer)
+    tokens, overflow = lay_out(text, quad, style, model, renderer, changes, holes)
+    for token in tokens:
+        if token.kept is None:
+            _supported(token)
     still = np.allclose(quad, model.quad, atol=.02)
     baseline = lambda t: model.rows[t.row].baseline if (
         t.row < len(model.rows) and _default(style, model) and
@@ -630,9 +836,10 @@ def paint(image, model, text, quad, style, avoid, onto=None):
         abs(style.line_height - model.style.line_height) < .02 and
         abs(geo.size(quad)[1] - model.height) < .5) \
         else style.baseline + t.row * style.line_height
+    level = lambda t: baseline(t) + t.rise
 
     # Words that keep their place keep their exact pixels.
-    fixed = {id(t.kept) for t in tokens if t.kept and still and t.row == t.kept.row and
+    fixed = {id(t.kept) for t in tokens if t.hidden or t.kept and still and t.row == t.kept.row and
              abs(t.x - t.kept.x0) < .02 and
              abs(baseline(t) - model.rows[t.row].baseline) < .02}
     erase = {}
@@ -644,40 +851,52 @@ def paint(image, model, text, quad, style, avoid, onto=None):
             erase[i] = gone
     mask = erase_mask(model, erase, image.shape)
 
-    fresh, sprites, reused, total = [], [], 0, 0
+    fresh, sprites, reused, total = {}, {}, 0, 0
     for t in tokens:
+        if t.hidden:
+            continue
         total += len(t.text)
+        look = (t.style.color, t.style.texture)
+        new = fresh.setdefault((look, t.font.id, t.style.size, t.style.letter_spacing,
+                                t.style.stretch), (t, []))[1]
+        old = sprites.setdefault(look, [])
         if t.kept is not None:
             reused += len(t.text)
             if id(t.kept) in fixed:
                 continue
             alpha, pad = _sprite(image, model, t.kept)
             rise = t.kept.top - model.rows[t.kept.row].baseline
-            sprites.append((alpha, t.x - pad, baseline(t) + rise - pad))
+            old.append((alpha, t.x - pad, level(t) + rise - pad))
         elif t.glyphs is not None:
             for glyph, x in t.glyphs:
                 if isinstance(glyph, str):
-                    fresh.append(Placed(glyph, t.x - t.lead + x, baseline(t)))
+                    new.append(Placed(glyph, t.x - t.lead + x, level(t)))
                 else:
                     reused += 1
-                    sprites.append((glyph.alpha, t.x - t.lead + x + glyph.left,
-                                    baseline(t) + glyph.top))
+                    old.append((glyph.alpha, t.x - t.lead + x + glyph.left, level(t) + glyph.top))
         else:
-            fresh.append(Placed(t.text, t.x - t.lead, baseline(t)))
+            new.append(Placed(t.text, t.x - t.lead, level(t)))
 
-    finish = model.finish if style.texture else Finish(.35, 0, 1)
     sag = model.sag * geo.size(quad)[1] / model.height
-    layers = [renderer.draw(fresh, quad, style, font, finish, image.shape, sag)]
-    if sprites:
-        x0, y0 = min(s[1] for s in sprites) - 2, min(s[2] for s in sprites) - 2
-        x1 = max(s[1] + s[0].shape[1] / SPRITE for s in sprites) + 2
-        y1 = max(s[2] + s[0].shape[0] / SPRITE for s in sprites) + 2
+    inks = {}                                  # (colour, texture): layers
+    for (look, *_), (t, placed) in fresh.items():
+        finish = model.finish if t.style.texture else Finish(.35, 0, 1)
+        inks.setdefault(look, []).append(
+            renderer.draw(placed, quad, t.style, t.font, finish, image.shape, sag))
+    for look, parts in sprites.items():
+        if not parts:
+            continue
+        x0, y0 = min(s[1] for s in parts) - 2, min(s[2] for s in parts) - 2
+        x1 = max(s[1] + s[0].shape[1] / SPRITE for s in parts) + 2
+        y1 = max(s[2] + s[0].shape[0] / SPRITE for s in parts) + 2
         origin = (-x0 * SPRITE, -y0 * SPRITE)
         canvas = np.zeros((int((y1 - y0) * SPRITE) + 1, int((x1 - x0) * SPRITE) + 1), np.float32)
-        for alpha, x, y in sprites:
+        for alpha, x, y in parts:
             _paste(canvas, alpha, x, y, origin)
-        layers.append(warp(canvas, origin, SPRITE, quad, image.shape, 1, cv2.INTER_CUBIC, sag))
-    layers = [l for l in layers if l is not None]
+        inks.setdefault(look, []).append(
+            warp(canvas, origin, SPRITE, quad, image.shape, 1, cv2.INTER_CUBIC, sag))
+    inks = {look: [l for l in layers if l is not None] for look, layers in inks.items()}
+    layers = [l for group in inks.values() for l in group]
     if overflow and not style.wrap:
         # Running past the box only matters when it meets other print or the page edge.
         overflow = _collides(layers, avoid, model, tokens, quad, image.shape)
@@ -696,25 +915,36 @@ def paint(image, model, text, quad, style, avoid, onto=None):
         paper, px, py = background(image, model, avoid)
         rows, cols = np.nonzero(inside)
         patch[rows, cols] = paper[rows + y0 - py, cols + x0 - px]
-    if layers:
+    paper = patch
+    for (color, texture), group in inks.items():
+        if not group:
+            continue
         ink = np.zeros(patch.shape[:2], np.float32)
-        for alpha, x, y in layers:
+        for alpha, x, y in group:
             view = ink[y-y0:y-y0+alpha.shape[0], x-x0:x-x0+alpha.shape[1]]
             np.maximum(view, alpha, out=view)
-        colour = np.broadcast_to(_rgb(style.color), patch.shape).astype(np.float32)
-        if style.texture and model.light:
+        colour = np.broadcast_to(_rgb(color), patch.shape).astype(np.float32)
+        if texture and model.light:
             # New ink sits in the same light and shadow as the paper around it.
-            soft = cv2.GaussianBlur(patch, (0, 0), max(2, .3 * model.style.size)).astype(np.float32)
+            soft = cv2.GaussianBlur(paper, (0, 0), max(2, .3 * model.style.size)).astype(np.float32)
             shade = (soft @ np.float32([.299, .587, .114]) + 4) / (_usual_paper(model, avoid, image) + 4)
             colour = colour * np.clip(shade ** model.light, .25, 2.5)[..., None]
-        if style.texture and finish.grain > .3:
+        if texture and model.finish.grain > .3:
             rng = np.random.default_rng(x0 * 7919 + y0)
             noise = cv2.GaussianBlur(rng.normal(size=ink.shape).astype(np.float32), (0, 0), .6)
-            colour = colour + (noise / noise.std() * finish.grain)[..., None]
+            colour = colour + (noise / noise.std() * model.finish.grain)[..., None]
         mixed = patch * (1 - ink[..., None]) + colour * ink[..., None]
         # Leave pixels without new ink exactly as they were.
         patch = np.where(ink[..., None] > .004, np.clip(np.round(mixed), 0, 255), patch)
     return Painted(patch.astype(np.uint8), x0, y0, bool(overflow), reused / total if total else 1.0)
+
+
+def _supported(token):
+    """Refuse letters the font can not draw, rather than leave boxes or gaps."""
+    table = catalog.metrics[catalog.row[token.font.id]]
+    missing = sorted({c for c in token.text if c not in CHAR_INDEX or np.isnan(table[CHAR_INDEX[c], 0])})
+    if missing:
+        raise ValueError(f"{token.font.family} has no {' '.join(missing[:8])}. Choose another font.")
 
 
 def _usual_paper(model, avoid, image):
@@ -738,15 +968,15 @@ def _collides(layers, avoid, model, tokens, quad, shape):
     return False
 
 
-def _shrink(text, quad, style, model, font, renderer):
+def _shrink(text, quad, style, model, renderer):
     """Largest size at which the text fits its box."""
-    if not lay_out(text, quad, style, model, font, renderer)[1]:
+    if not lay_out(text, quad, style, model, renderer)[1]:
         return style
     low, high = .2, 1.0
     for _ in range(8):
         mid = (low + high) / 2
         trial = _scaled(style, mid)
-        if lay_out(text, quad, trial, model, font, renderer)[1]:
+        if lay_out(text, quad, trial, model, renderer)[1]:
             high = mid
         else:
             low = mid

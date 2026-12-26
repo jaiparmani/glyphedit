@@ -101,6 +101,7 @@ export function StylePanel({ session, style }: { session: Session; style: Style 
       {toggle('Shrink to fit', style.fit === 'shrink', (on) => set({ fit: on ? 'shrink' : 'none' }))}
       {toggle('Match scan texture', style.texture, (texture) => set({ texture }))}
       {toggle('Reuse original letters', style.reuse, (reuse) => set({ reuse }), 'Builds words from letters already printed on this page when it can.')}
+      {toggle('Keep bold and italic words', style.mixed, (mixed) => set({ mixed }), 'Turn off to set the whole text in one style.')}
       {session.region.level === 'paragraph' && <p className="hint">Enter adds a line. Ctrl/⌘ Enter saves.</p>}
     </section>
   )

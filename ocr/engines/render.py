@@ -9,7 +9,7 @@ from .. import geometry as geo
 from ..catalog import catalog, load
 
 
-@lru_cache(256)
+@lru_cache(1024)
 def _handle(font_id, size):
     return load(catalog.get(font_id), size)
 

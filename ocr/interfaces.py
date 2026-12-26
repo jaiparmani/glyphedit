@@ -46,6 +46,7 @@ class Style:
     fit: str = "none"
     texture: bool = True
     reuse: bool = True
+    mixed: bool = True              # Keep bold and italic words when the font changes
 
 
 @dataclass
@@ -56,6 +57,7 @@ class Match:
     letter_spacing: float
     stretch: float
     baseline: float
+    faces: list | None = None       # Font of each word, when a line mixes weights or italics
 
 
 @dataclass
@@ -83,8 +85,11 @@ class OcrEngine(Protocol):
 class FontMatcher(Protocol):
     name: str
 
-    def rank(self, samples: list, fonts: list[Font], top: int) -> list[Match]:
-        """Rank fonts against `samples`: typography.Line measurements in one style."""
+    def read(self, line, fonts: list[Font], also: tuple = ()):
+        """Fit families to one typography.Line, with a face for each word."""
+
+    def settle(self, reading, others: list) -> list:
+        """Order the families of a reading, given readings of other lines on the page."""
 
 
 class Inpainter(Protocol):

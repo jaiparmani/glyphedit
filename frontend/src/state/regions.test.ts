@@ -18,7 +18,7 @@ const regions = [
 const byId = new Map(regions.map((r) => [r.id, r]))
 const style: Style = {
   font_id: 'f', size: 20, color: '#000000', letter_spacing: 0, line_height: 24, baseline: 16,
-  align: 'left', stretch: 1, wrap: false, fit: 'none', texture: true, reuse: true,
+  align: 'left', stretch: 1, wrap: false, fit: 'none', texture: true, reuse: true, mixed: true,
 }
 const edit = (id: string, q: Quad): Edit => ({ region_id: id, page: 0, original_text: id, text: 'new', quad: q, style })
 
@@ -65,9 +65,10 @@ describe('edit session', () => {
       font: { id: 'g', family: 'G', style: 'Regular', weight: 400, italic: false, source: 'system' as const },
       score: 0.9,
       style: { ...style, font_id: 'g', size: 22 },
+      like: null,
     }
-    expect(applyMatch({ ...style, color: '#ff0000', align: 'center' }, match)).toMatchObject({
-      font_id: 'g', size: 22, color: '#ff0000', align: 'center',
+    expect(applyMatch({ ...style, color: '#ff0000', align: 'center', mixed: false }, match)).toMatchObject({
+      font_id: 'g', size: 22, color: '#ff0000', align: 'center', mixed: false,
     })
   })
 })
