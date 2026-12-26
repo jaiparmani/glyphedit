@@ -46,5 +46,6 @@ sed -e "s/name=\"engine\" content=\"server\"/name=\"engine\" content=\"browser\"
     -e "s/\"style.css\"/\"style.css?v=$version\"/" \
     -e "s/\"editor.js\"/\"editor.js?v=$version\"/" web/index.html > _site/classic/index.html
 grep -q 'name="engine" content="browser"' _site/classic/index.html
+cp -R showcase/site _site/showcase
 touch _site/.nojekyll
 echo "Built _site/"

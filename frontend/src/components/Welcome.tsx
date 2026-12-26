@@ -67,7 +67,7 @@ export function Welcome({ choose }: { choose: () => void }) {
             </ul>
           </section>
         )}
-        <p className="foot">{hosted ? '● Private server. Files are kept there until you delete them.' : '● Files stay on this device.'} <a href="classic/">Classic PDF editor</a></p>
+        <p className="foot">{hosted ? '● Private server. Files are kept there until you delete them.' : '● Files stay on this device.'} {!hosted && <a href="showcase/">See what it can do</a>} <a href="classic/">Classic PDF editor</a></p>
       </div>
     </div>
   )

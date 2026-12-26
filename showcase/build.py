@@ -17,7 +17,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 os.environ.setdefault("GLYPHEDIT_DATA", str(Path(tempfile.gettempdir()) / "glyphedit-showcase"))
 sys.path[:0] = [str(HERE), str(HERE.parent), str(HERE.parent / "tests")]
-OUT = HERE / "img"
+OUT = HERE / "site" / "img"
 # scene: (printed, replacement) inside the line that contains it
 CHANGE = dict(guest=("7:00 to 10:30", "6:45 to 11:15"), photocopy=("lighthouse", "boathouse"),
               timetable=("14:20", "13:55"), sign=("Bakery", "Library"), jar=("Honey", "Syrup"),
@@ -72,6 +72,8 @@ def text(name):
     room = .45 * height
     x0, y0 = max(0, int(min(x0, box[0]) - room)), max(0, int(min(y0, box[1]) - room))
     x1, y1 = int(max(x1, box[2]) + room), int(max(y1, box[3]) + room)
+    spare = max(0, 6.5 * (y1 - y0) - (x1 - x0)) / 2          # A short entry is shown with its row
+    x0, x1 = max(0, int(x0 - spare)), int(x1 + spare)
     for part, image in (("before", before), ("after", after), ("fresh", fresh.image)):
         save(image[y0:y1, x0:x1], f"{name}-{part}-close", 92)
     close = [min(x1, after.shape[1]) - x0, min(y1, after.shape[0]) - y0]

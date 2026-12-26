@@ -309,5 +309,7 @@ def classic():
     return RedirectResponse("/classic/")
 
 
+if not HOSTED:                                 # Its promises are about the version people run themselves
+    app.mount("/showcase", StaticFiles(directory=ROOT / "showcase" / "site", html=True))
 app.mount("/classic", StaticFiles(directory=ROOT / "web", html=True))
 app.mount("/", StaticFiles(directory=EDITOR if EDITOR.is_dir() else ROOT / "web", html=True))
