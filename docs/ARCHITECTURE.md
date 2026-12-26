@@ -13,7 +13,9 @@ GlyphEdit is one local app with two editing paths that share a UI, an undo histo
 app.py                 FastAPI app: classic routes, /api router, static files
 engine.py service.py   Existing exact-font PDF engine (reused unchanged)
 scan.py rebuild.py     Existing helpers behind the classic UI and static build
-web/                   Classic UI, served at /classic and used by build_site.sh
+web/                   Classic UI, served at /classic
+pages/                 The static site: worker.js runs the engine in the browser, bridge.py calls the API
+tools/                 build_pages.py packs the static site, convert_models.py makes its OCR models
 ocr/
   interfaces.py        Protocols: OcrEngine, FontMatcher, Inpainter, TextRenderer
   registry.py          Name -> engine; selected with GLYPHEDIT_* variables
@@ -21,7 +23,7 @@ ocr/
   layout.py            OCR lines -> words, lines, paragraphs
   typography.py        Ink, colour, baseline, spacing, blur and grain measurement
   catalog.py           Installed + bundled fonts, disk-cached metrics
-  engines/             paddle.py, fontmatch.py, inpaint.py, render.py
+  engines/             paddle.py, onnx.py, fontmatch.py, inpaint.py, render.py
   documents.py         Import, storage, snapshots, undo/redo, compositing
   export.py            PNG, JPEG, PDF and provenance metadata
   sensitive.py         Declines identity, banking and similar documents
@@ -65,6 +67,15 @@ Snapshot { label, time, revision, edits: { region_id: Edit } }
 ```
 
 An exact edit adds a PDF revision. An image edit changes `edits`. Undo and redo only move `cursor`; both are saved to disk.
+
+## Without a server
+
+`build_site.sh` marks `index.html` with `<meta name="engine" content="browser">`. `frontend/src/backend.ts` then sends every API request to `pages/worker.js` instead of the network. Nothing else in the editor knows the difference.
+
+- The worker loads Pyodide and calls the same `/api` routes through a small ASGI bridge, so both versions share one implementation.
+- `ocr/engines/onnx.py` holds recognition as a generator that yields each model input and receives the output. ONNX Runtime drives it directly in Python. In the browser the worker drives it, because model calls there are asynchronous: a request that needs an unread page stops with `Unread`, the worker runs the models, and the request runs again.
+- Documents live in IndexedDB. A Web Lock lets only one tab save.
+- Fonts are measured at build time. The editor loads each face as a small web font, while the engine uses the complete files.
 
 ## Privacy and provenance
 

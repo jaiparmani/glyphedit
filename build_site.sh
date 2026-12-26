@@ -1,20 +1,50 @@
 #!/bin/sh
-# Assemble the static site in _site/. Needs the environment run.sh creates.
+# Assemble the static site in _site/. Needs the environment run.sh creates and Node.js.
 set -eu
 cd "$(dirname "$0")"
-rm -rf _site
-mkdir -p _site/engine
-cp web/* _site/
-cp engine.py scan.py rebuild.py service.py _site/engine/
-.venv/bin/python -m pip download --quiet --no-deps --only-binary=:all: \
-    --dest _site/engine "$(grep '^pypdf==' requirements.txt)"
-wheel=$(cd _site/engine && ls pypdf-*.whl)
-printf '{"pypdf":"%s"}\n' "$wheel" > _site/engine/manifest.json
+python=${PYTHON:-.venv/bin/python}
+
+# The converted recognition models are large, so they live on the gh-pages branch, not here.
+if [ ! -f models/rec.onnx ]; then
+    echo "Fetching the recognition models from the published site..."
+    git fetch -q origin gh-pages
+    mkdir -p models
+    git archive FETCH_HEAD models | tar -x
+fi
+
+(cd frontend && [ -d node_modules ] || npm ci --no-audit --no-fund)
+(cd frontend && npx tsc --noEmit -p tsconfig.json &&
+    npx vite build --base ./ --outDir ../_site --emptyOutDir --logLevel warn)
+mkdir -p _site/engine _site/models _site/classic/engine
+cp models/* _site/models/
+cp pages/worker.js _site/
+
+wheel() {
+    "$python" -m pip download --quiet --no-deps --only-binary=:all: --dest "$1" \
+        "$(grep "^$2==" requirements.txt)"
+}
+wheel _site/engine pypdf
+wheel _site/engine python-multipart
+(cd _site/engine && printf '{"wheels":["%s","%s"]}\n' pypdf-*.whl python_multipart-*.whl > manifest.json)
+"$python" tools/build_pages.py _site/engine
+
 # Versioned addresses stop browsers mixing cached files from different builds.
-version=$(cat web/* engine.py scan.py rebuild.py service.py _site/engine/manifest.json | git hash-object --stdin | cut -c1-12)
+hash() { cat "$@" | git hash-object --stdin | cut -c1-12; }
+version=$(hash _site/engine/*.* _site/worker.js _site/models/*)
+sed "s/name=\"engine\" content=\"server\"/name=\"engine\" content=\"browser\" data-version=\"$version\"/" \
+    _site/index.html > _site/index.tmp
+mv _site/index.tmp _site/index.html
+grep -q 'name="engine" content="browser"' _site/index.html
+
+# The classic editor
+cp web/* _site/classic/
+cp engine.py scan.py rebuild.py service.py _site/classic/engine/
+cp _site/engine/pypdf-*.whl _site/classic/engine/
+(cd _site/classic/engine && printf '{"pypdf":"%s"}\n' pypdf-*.whl > manifest.json)
+version=$(hash web/* engine.py scan.py rebuild.py service.py _site/classic/engine/manifest.json)
 sed -e "s/name=\"engine\" content=\"server\"/name=\"engine\" content=\"browser\" data-version=\"$version\"/" \
     -e "s/\"style.css\"/\"style.css?v=$version\"/" \
-    -e "s/\"editor.js\"/\"editor.js?v=$version\"/" web/index.html > _site/index.html
-grep -q 'name="engine" content="browser"' _site/index.html
+    -e "s/\"editor.js\"/\"editor.js?v=$version\"/" web/index.html > _site/classic/index.html
+grep -q 'name="engine" content="browser"' _site/classic/index.html
 touch _site/.nojekyll
 echo "Built _site/"

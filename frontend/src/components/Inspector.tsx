@@ -108,7 +108,7 @@ export function Inspector() {
       <History />
       <footer>
         ● Local processing. Files stay on this computer.
-        <a href="/classic/">Classic PDF editor</a>
+        <a href="classic/">Classic PDF editor</a>
       </footer>
     </aside>
   )

@@ -1,3 +1,4 @@
+import { inBrowser, request } from './backend'
 import type { Doc, ExportFormat, FontInfo, Quad, RecentDoc, Region, Sample, Style, Typography } from './types'
 
 export class ApiError extends Error {
@@ -13,9 +14,10 @@ async function send(path: string, init: RequestInit = {}): Promise<Response> {
   if (init.method && init.method !== 'GET') headers.set('X-GlyphEdit', '1')
   let response: Response
   try {
-    response = await fetch(path, { ...init, headers })
+    response = await request(path, { ...init, headers })
   } catch (error) {
     if (isAbort(error)) throw error
+    if (inBrowser) throw new ApiError((error as Error).message, 0)
     throw new ApiError('Cannot reach GlyphEdit. Check that it is still running.', 0)
   }
   if (!response.ok) throw new ApiError(await detail(response), response.status)
@@ -51,7 +53,9 @@ const doc = (id: string) => `/api/documents/${encodeURIComponent(id)}`
 const page = (id: string, n: number) => `${doc(id)}/pages/${n}`
 const region = (id: string, n: number, rid: string) => `${page(id, n)}/regions/${encodeURIComponent(rid)}`
 
-export const fontUrl = (fontId: string) => `/api/fonts/${encodeURIComponent(fontId)}/file`
+/** The static site has every font face as a file of its own. */
+export const fontUrl = (fontId: string) =>
+  inBrowser ? `engine/faces/${encodeURIComponent(fontId)}.woff2` : `/api/fonts/${encodeURIComponent(fontId)}/file`
 export const provenanceUrl = (id: string) => `${doc(id)}/provenance`
 export const imageUrl = (id: string, n: number, version: string, original = false) =>
   `${page(id, n)}/image?v=${encodeURIComponent(version)}${original ? '&original=1' : ''}`

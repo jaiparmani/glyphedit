@@ -1,8 +1,20 @@
 """Remove ink while keeping the paper, print screen or photo behind it."""
+import sys
 from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
+
+
+def wide_blur(image, sigma):
+    """Gaussian blur. Wide ones work on a small copy, which looks the same and is far quicker."""
+    k = int(sigma // 4)
+    h, w = image.shape[:2]
+    if k < 2 or min(h, w) < 4 * k:
+        return cv2.GaussianBlur(image, (0, 0), sigma)
+    small = cv2.resize(image, (-(-w // k), -(-h // k)), interpolation=cv2.INTER_AREA)
+    small = cv2.GaussianBlur(small, (0, 0), sigma / k)
+    return cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
 
 
 class TeleaInpainter:
@@ -39,8 +51,8 @@ class TextureInpainter:
         result, weight = np.zeros_like(source), np.zeros(source.shape[:2], np.float32)
         # Narrow kernels win where they can see clean pixels; wide ones fill the rest.
         for sigma in (2, 4, 8, 16, 32, 64):
-            seen = cv2.GaussianBlur(known, (0, 0), sigma)
-            colour = cv2.GaussianBlur(source * known[..., None], (0, 0), sigma)
+            seen = wide_blur(known, sigma)
+            colour = wide_blur(source * known[..., None], sigma)
             share = np.clip(seen * 3, 0, 1) * (1 - weight)
             result += colour / np.maximum(seen, 1e-6)[..., None] * share[..., None]
             weight += share
@@ -80,8 +92,11 @@ class TextureInpainter:
             tall, wide = hole[y:y+tile, x:x+tile].shape
             return detail[place[0]:place[0]+tall, place[1]:place[1]+wide]
 
-        with ThreadPoolExecutor(6) as pool:
-            patches = list(pool.map(find, corners))
+        if sys.platform == "emscripten":       # Browsers give Python one thread
+            patches = [find(corner) for corner in corners]
+        else:
+            with ThreadPoolExecutor(6) as pool:
+                patches = list(pool.map(find, corners))
         for (y, x), patch in zip(corners, patches):
             win = window[:patch.shape[0], :patch.shape[1]]
             added[y:y+tile, x:x+tile] += patch * win[..., None]

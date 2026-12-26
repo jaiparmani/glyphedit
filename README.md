@@ -53,9 +53,18 @@ PDFs with real text use this path automatically. The earlier interface is still 
 
 To replace a single word in the image itself, use the approximate edit instead. Open a scanned PDF, JPG or PNG and choose **Find text in image**, then click a word to replace it. Recognition uses [Tesseract.js](https://github.com/naptha/tesseract.js) in the browser, for printed English. Its program and language data come from the jsDelivr CDN; the page image stays on your computer. The edit covers the word with the background color and draws the new text in a standard sans, serif or mono font, so it is an approximate match. Images open as a single-page PDF, and exports are always PDF. Each edited page gets a small printed note saying its image text was replaced.
 
-## Static build for GitHub Pages
+## The version on GitHub Pages
 
-After starting the app once, run `sh build_site.sh` to create `_site/`, which any static host can serve. It runs the same `engine.py` in a browser worker through [Pyodide](https://pyodide.org), so PDFs stay on the visitor's computer. The first visit downloads the Python runtime and PDF libraries from the jsDelivr CDN. Pyodide 0.29.0 supplies PyMuPDF 1.26.3 and Pillow 11.3.0, slightly older than the versions in `requirements.txt`.
+[jaiparmani.github.io/glyphedit](https://jaiparmani.github.io/glyphedit/) is the same editor without a server. The Python engine runs in a browser worker through [Pyodide](https://pyodide.org), and the PaddleOCR models run through [ONNX Runtime Web](https://onnxruntime.ai), on the graphics card where the browser allows it. Files are never uploaded. The classic editor is at `/classic/`.
+
+It differs from the version you run yourself:
+
+- **First visit.** It downloads the engine, the fonts (12 MB) and, when you first open an image, the recognition models (73 MB). The browser keeps them for later visits. Program files come from the jsDelivr CDN.
+- **Fonts.** Only the 309 bundled font faces are matched, because a web page cannot read the fonts installed on your computer.
+- **Storage.** Documents are kept in this browser's own storage. Clearing site data deletes them, and only one open tab can save.
+- **Recognition.** Text is located on a copy of at most 1600 pixels, so very small print on a large scan can be missed.
+
+After starting the app once, `sh build_site.sh` creates `_site/`, which any static host can serve. Set `PYTHON` to use another interpreter. The recognition models are not in the main branch: the script takes them from the `gh-pages` branch, and `tools/convert_models.py` makes them again from the PaddleOCR originals. The first build takes about two minutes, mostly for the web fonts.
 
 ## Current limits
 
@@ -73,8 +82,8 @@ After starting the app once, run from the project directory:
 (cd frontend && npm test)
 ```
 
-`test_editor.py` covers the exact PDF engine. `tests/` covers measurement against known fonts, documents and export, real PaddleOCR, photos, and visual regressions: each edit is compared with the same page typeset afresh and with a reference image in `tests/golden`. After an intended visual change, review the result and run `pytest tests/test_visual.py --update-golden`.
+`test_editor.py` covers the exact PDF engine. `tests/` covers measurement against known fonts, documents and export, real PaddleOCR, photos, the static site's recognition and in-browser API (skipped without `models/`), and visual regressions: each edit is compared with the same page typeset afresh and with a reference image in `tests/golden`. After an intended visual change, review the result and run `pytest tests/test_visual.py --update-golden`.
 
 ## Licensing
 
-Bundled fonts are under the SIL Open Font License or Apache License; each folder in `fonts/` has its licence. Review PyMuPDF licensing before distribution. No license for this repository has been selected.
+Bundled fonts are under the SIL Open Font License or Apache License; each folder in `fonts/` has its licence. The PaddleOCR models on the static site are under the Apache License 2.0. Review PyMuPDF licensing before distribution. No license for this repository has been selected.
