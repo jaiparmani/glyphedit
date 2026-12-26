@@ -13,16 +13,20 @@ Dockerfile. Configure:
 
 - `GLYPHEDIT_PASSWORD`: a strong unique password of at least 16 characters,
   stored as a secret in the hosting platform (never in Git).
-- `GLYPHEDIT_USERNAME`: optional; defaults to `glyph`.
+- `GLYPHEDIT_ALLOW_WEAK_PASSWORD`: optional explicit opt-in (`1`) to a shorter
+  password. Strong passwords are strongly recommended for this public endpoint.
+  No username is needed.
 - `GLYPHEDIT_PUBLIC_HOST`: the exact hostname of the HTTPS service, without
   scheme, port or path. On Railway, `RAILWAY_PUBLIC_DOMAIN` is also recognized.
 - `PORT`: supplied by the host; defaults to 8080.
 - Health check path: `/healthz`.
 
 The Docker image enables password-protected hosted mode by default and refuses
-to start if the password is missing or too short. Use the provider's HTTPS
+to start if the password is missing or too short without explicit opt-in. Use the provider's HTTPS
 endpoint, not direct HTTP. Do not publish this as a multi-user service or
-share its password. The browser will prompt for the username and password.
+share its password. The browser presents a password-only login screen.
+Login attempts are rate-limited globally after five failures in five minutes.
+The signed session cookie expires after 12 hours or a server restart.
 All document routes and static assets require authentication.
 
 The first OCR request may wait for models to download and the font catalog
