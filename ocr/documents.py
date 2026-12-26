@@ -452,8 +452,8 @@ class Document:
                                   matches)
             rows, _ = self._measured(n)
             own = {m["id"] for m in members} | {region["parent"]}
-            built.glyphs = paint.harvest(image, built,
-                                         [v for key, v in rows.items() if key not in own])
+            near = [v for key, v in rows.items() if key not in own]
+            built.collect = lambda: paint.harvest(image, built, near)
             return built
         with self.lock:
             return cache.get((self.meta["id"], "model", n, rid), make)
@@ -609,6 +609,7 @@ class Document:
             model = self.model(n, rid)
             _, avoid = self._measured(n)
             paint.background(self.original(n), model, avoid)   # Makes the first preview instant
+            model.glyphs
             faces = lambda m: [f for row in m.faces for f in (row if isinstance(row, list) else [row])]
             sure = model.matches[0].score >= CLOSE
             return dict(

@@ -1,5 +1,6 @@
 """Apply edits to a page: erase old ink, then place kept, reused and new words."""
 from collections import Counter
+from functools import cached_property
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 
@@ -54,9 +55,14 @@ class Model:
     ink: np.ndarray
     sag: float = 0.0
     light: float = 0.0                         # How strongly shadows on the paper reach the ink
-    glyphs: dict = field(default_factory=dict)  # (font id, character): Glyph
+    collect: object = None                     # Finds the printed letters, see harvest()
     paper: tuple | None = None                 # Text-free background, see background()
     measured: dict = field(default_factory=dict)
+
+    @cached_property
+    def glyphs(self):
+        """(font id, character): Glyph. Slow to collect, and not needed to measure a style."""
+        return self.collect() if self.collect else {}
 
 
 @dataclass
@@ -459,7 +465,7 @@ def _letters(image, quad, word, base, font, style, ratio, ink, sag, finish):
         rows = np.flatnonzero(own.any(1))
         x0, x1 = max(0, a - 3), min(ink.shape[1], b + 3)
         y0, y1 = max(0, rows[0] - 3), min(ink.shape[0], rows[-1] + 4)
-        ink = ink[y0:y1, x0:x1]
+        ink = ink[y0:y1, x0:x1].copy()          # Do not keep the whole word in memory
         width = (b - a) / SPRITE
         expected = (table[index, 2] - table[index, 1]) * size * stretch
         tall = (rows[-1] + 1 - rows[0]) / SPRITE

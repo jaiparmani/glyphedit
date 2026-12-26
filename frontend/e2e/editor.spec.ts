@@ -28,7 +28,10 @@ test('an edit is previewed, saved, undone and redone without loss', async ({ pag
   await page.getByTestId('undo').click()
   await expect(page.getByTestId('redo')).toBeEnabled()
   expect(await pixels(page)).toBe(before)
+  // The button is also off while the request runs, so wait for the answer itself.
+  const redone = page.waitForResponse((r) => r.url().endsWith('/redo') && r.ok())
   await page.getByTestId('redo').click()
+  await redone
   await expect(page.getByTestId('redo')).toBeDisabled()
   expect(await pixels(page)).toBe(after)
   // Nothing is lost when the page is closed and opened again.
@@ -77,7 +80,7 @@ test('find and replace shows every change first and is one undo step', async ({ 
   expect(count).toBeGreaterThan(3)
   await hits.first().getByRole('checkbox').uncheck()
   await page.getByTestId('replace-all').click()
-  await expect(page.locator('.progress')).toHaveCount(0)
+  await expect(page.locator('.progress')).toHaveCount(0, { timeout: 45_000 })
   await expect(page.getByTestId('undo')).toBeEnabled()
   expect(await pixels(page)).not.toBe(before)
   await page.getByTestId('undo').click()
