@@ -1,4 +1,4 @@
-"""Choose engines by name. Set GLYPHEDIT_OCR, _FONTS, _INPAINT or _RENDER to switch."""
+"""Choose engines by name. Set GLYPHEDIT_OCR, _FONTS, _INPAINT, _RENDER or _REGIONS to switch."""
 import os
 from functools import lru_cache
 from importlib import import_module
@@ -9,8 +9,10 @@ ENGINES = {
     "inpaint": {"texture": "ocr.engines.inpaint:TextureInpainter",
                 "telea": "ocr.engines.inpaint:TeleaInpainter"},
     "render": {"pillow": "ocr.engines.render:PillowRenderer"},
+    "regions": {"contrast": "objects.regions:ContrastRegions"},
 }
-DEFAULTS = {"ocr": "paddleocr", "fonts": "synthesis", "inpaint": "texture", "render": "pillow"}
+DEFAULTS = {"ocr": "paddleocr", "fonts": "synthesis", "inpaint": "texture", "render": "pillow",
+            "regions": "contrast"}
 _overrides = {}
 
 

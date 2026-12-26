@@ -9,10 +9,14 @@ import pymupdf as pdf
 from PIL import Image, ImageDraw, ImageFont, PngImagePlugin
 
 from engine import LABEL
+from objects.pages import LABEL as IMAGE_LABEL
+
+from objects import assets
+from objects.model import FULL
 
 from . import registry
 from .catalog import BUNDLED
-from .documents import Blocked, now
+from .documents import Blocked, now, png
 
 TOOL = "GlyphEdit 2"
 HUMAN_EDITS = "http://cv.iptc.org/newscodes/digitalsourcetype/humanEdits"
@@ -25,17 +29,25 @@ def provenance(doc, page=None):
     changes = [dict(page=e["page"] + 1, before=e["original_text"], after=e["text"],
                     font=e["font"], box=e["quad"], time=e["time"], method="image")
                for e in doc.edits(page)]
+    changes += doc.objects.changes(page)
     changes += [dict(page=s["page"] + 1, before=s["exact"][0], after=s["exact"][1],
                      time=s["time"], method="original PDF font")
                 for s in active if "exact" in s and page in (None, s["page"])]
     return dict(
         tool=TOOL, exported=now(), edited=bool(changes),
-        statement="Text in this file was changed after publication." if changes
-        else "No text was changed.",
+        statement=_statement(changes),
         digital_source_type=HUMAN_EDITS if changes else None,
         source=dict(name=m["name"], format=m["format"], sha256=m["sha256"], opened=m["created"]),
         engines=registry.names(), changes=changes,
         history=[{k: s[k] for k in ("label", "time")} for s in active])
+
+
+def _statement(changes):
+    kinds = {c.get("kind", "text") for c in changes}
+    if not kinds:
+        return "Nothing was changed."
+    what = "Text and images" if len(kinds) > 1 else "Text" if "text" in kinds else "Images"
+    return f"{what} in this file {'was' if what == 'Text' else 'were'} changed after publication."
 
 
 def xmp(record):
@@ -62,7 +74,12 @@ def _short(record):
             "full_record_sha256": hashlib.sha256(full).hexdigest()}
 
 
-def stamp(image):
+def note(doc, n):
+    """The visible label a changed page gets."""
+    return LABEL if doc.edits(n) else IMAGE_LABEL
+
+
+def stamp(image, LABEL=LABEL):
     """Add the small visible note in the bottom right corner."""
     image = image.copy()
     size = max(10, round(min(image.height * .012, image.width * .02)))
@@ -82,13 +99,14 @@ def stamp(image):
 
 def _page(doc, n, label):
     image = Image.fromarray(np.asarray(doc.current(n)))
-    return stamp(image) if label and doc.edits(n) else image
+    return stamp(image, note(doc, n)) if label and (doc.edits(n) or doc.objects.edits(n)) else image
 
 
 def export(doc, kind, page, quality, label):
     """Return (bytes, media type, file name)."""
     with doc.lock:
-        if doc.meta["blocked"] and (doc.edits() or doc.snapshot["revision"]):
+        if doc.meta["blocked"] and (doc.edits() or doc.objects.edits() or
+                                    doc.snapshot["revision"]):
             raise Blocked(doc.meta["blocked"])
         stem = doc.meta["name"].rsplit(".", 1)[0] or "document"
         record = provenance(doc, None if kind == "pdf" else page)
@@ -140,16 +158,48 @@ def _jpeg(doc, page, label, record, quality):
     return out.getvalue()
 
 
+def _text_patches(doc, n):
+    """Text edits on a scan as small pictures over the untouched page."""
+    edits = doc.edits(n)
+    if not edits:
+        return {}
+    page, found = doc.current(n), {}
+    for i, e in enumerate(edits):
+        done = doc.preview(n, e["region_id"], e["text"], e["quad"], e["style"])
+        if done is None:
+            continue
+        h, w = done.pixels.shape[:2]
+        x, y = done.x, done.y
+        meta = assets.save(doc.objects.assets, png(page[y:y+h, x:x+w]), "text")
+        found[f"text{i}"] = dict(
+            id=f"text{i}", page=n, type="image", origin="added", asset=meta["id"], crop=FULL,
+            quad=[[x, y], [x + w, y], [x + w, y + h], [x, y + h]], flip_h=False, flip_v=False,
+            opacity=1.0, hidden=False)
+    return found
+
+
+def _write_note(page, message):
+    """The visible label, as real text in the bottom right corner."""
+    w, h = page.rect.width, page.rect.height
+    size = max(4, min(8, w * .014))
+    wide = pdf.get_text_length(message, fontname="helv", fontsize=size)
+    if wide > w * .94:
+        size, wide = size * w * .94 / wide, w * .94
+    box = pdf.Rect(w - wide - size, h - 1.9 * size, w, h)
+    page.draw_rect(box * page.derotation_matrix, color=None, fill=(1, 1, 1), fill_opacity=.88)
+    page.insert_text(pdf.Point(box.x0 + size / 2, h - .6 * size) * page.derotation_matrix, message,
+                     fontname="helv", fontsize=size, color=(.2, .2, .2), rotate=page.rotation)
+
+
 def _pdf(doc, label, record):
-    if doc.meta["kind"] == "pdf":
-        out = pdf.open(stream=doc.pdf_bytes(), filetype="pdf")
-        touched = sorted({e["page"] for e in doc.edits()})
-        for n in touched:                      # Pages without image edits stay as they were
-            width, height = doc.page(n)["points"]
-            new = out.new_page(pno=n, width=width, height=height)
-            new.insert_image(new.rect, stream=_png(doc, n, label, record, False),
-                             keep_proportion=False)
-            out.delete_page(n + 1)
+    if doc.meta["kind"] == "pdf" or (doc.objects.edits() and
+                                     not (doc.folder / "alpha.png").exists()):
+        out = pdf.open(stream=doc.objects.base(), filetype="pdf")
+        touched = sorted({e["page"] for e in (*doc.edits(), *doc.objects.edits().values())})
+        for n in touched:                      # Only the changed parts of a page are replaced
+            doc.objects.compose(out, n, {**doc.objects.edits(n), **_text_patches(doc, n)})
+            if label:
+                _write_note(out[n], note(doc, n))
     else:
         out = pdf.open()
         info = doc.page(0)

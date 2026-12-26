@@ -52,21 +52,30 @@ def edit_image(data, number, request):
     return result
 
 
+def spans(data, number):
+    """Editable text of a page without drawing it. Returns (spans, note, width, height)."""
+    _, page = open_pdf(data, number)
+    width, height = page.rect.width, page.rect.height
+    matrix = page.rotation_matrix
+    page.set_rotation(0)
+    try:
+        found = [dict(id=s["id"], text=s["text"], font=s["font"], size=s["size"],
+                      box=list(pdf.Rect(s["box"]) * matrix)) for s in index(data, page)[1]]
+        note = "" if found else "No editable text found. Scans need OCR."
+    except ValueError as exc:
+        found, note = [], str(exc)
+    except Exception:
+        found, note = [], "This page uses an unsupported PDF structure."
+    return found, note, width, height
+
+
 def view(data, number):
     doc, page = open_pdf(data, number)
     image = BytesIO()
     render(page).save(image, "PNG")
-    width, height, turn = page.rect.width, page.rect.height, page.rotation
-    matrix = page.rotation_matrix
+    turn = page.rotation
+    found, note, width, height = spans(data, number)
     page.set_rotation(0)
-    try:
-        spans = [dict(id=s["id"], text=s["text"], font=s["font"], size=s["size"],
-                      box=list(pdf.Rect(s["box"]) * matrix)) for s in index(data, page)[1]]
-        note = "" if spans else "No editable text found. Scans need OCR."
-    except ValueError as exc:
-        spans, note = [], str(exc)
-    except Exception:
-        spans, note = [], "This page uses an unsupported PDF structure."
     return dict(pages=len(doc), width=width, height=height,
-                image=base64.b64encode(image.getvalue()).decode(), spans=spans, note=note,
+                image=base64.b64encode(image.getvalue()).decode(), spans=found, note=note,
                 images=bool(page.get_images()) and not turn)
