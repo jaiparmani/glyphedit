@@ -81,9 +81,15 @@ class PaddleEngine:
         with self._lock:                       # The predictor is not thread-safe
             result = model.predict(np.ascontiguousarray(image[:, :, ::-1]))[0]
         lines = []
-        for text, score, quad, turned in zip(result["rec_texts"], result["rec_scores"],
-                                             result["rec_polys"],
-                                             result["textline_orientation_angles"]):
+        # On a page without text the pipeline stops early and leaves some of these out.
+        texts = result.get("rec_texts") or []
+        angles = result.get("textline_orientation_angles")
+        if angles is None or len(angles) != len(texts):
+            angles = [0] * len(texts)
+        if not len(texts):
+            return lines
+        for text, score, quad, turned in zip(texts, result["rec_scores"], result["rec_polys"],
+                                             angles):
             quad = np.asarray(quad, float) * np.asarray(scale)
             if text.strip() and score > .3:
                 lines.append(OcrLine(text.strip(), float(score), upright(quad, turned == 1)))

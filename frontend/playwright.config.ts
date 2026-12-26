@@ -1,6 +1,8 @@
 import { defineConfig, devices } from '@playwright/test'
 
 const port = 8790
+/** Set to test a server that is already running, for example from a container. */
+const running = process.env.GLYPHEDIT_URL
 /** The closest preset to an iPhone 16e: the same 390 × 844 points at three pixels each. */
 const phone = { ...devices['iPhone 14'], viewport: { width: 390, height: 664 } }
 
@@ -10,8 +12,8 @@ export default defineConfig({
   expect: { timeout: 15_000 },
   workers: 3,
   reporter: [['list']],
-  use: { baseURL: `http://127.0.0.1:${port}`, trace: 'retain-on-failure', acceptDownloads: true },
-  webServer: {
+  use: { baseURL: running ?? `http://127.0.0.1:${port}`, trace: 'retain-on-failure', acceptDownloads: true },
+  webServer: running ? undefined : {
     command: `../.venv/bin/python -W ignore ../tests/serve.py ${port}`,
     url: `http://127.0.0.1:${port}/healthz`,
     timeout: 60_000,

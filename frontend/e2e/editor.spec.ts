@@ -121,10 +121,10 @@ test('a server crash is explained and the document survives', async ({ page, con
   await context.route('**/detect', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{"detail":"GlyphEdit could not finish that. Your saved edits are safe."}' }))
   await page.goto('/')
   await page.locator('.samples').getByRole('button', { name: /clipping/i }).click()
-  await expect(page.getByText('Could not find text on this page.')).toBeVisible()
+  await expect(page.getByText('The text on this page could not be read.')).toBeVisible()
   await context.unroute('**/detect')
   await page.getByRole('button', { name: 'Try again' }).last().click()
-  await expect(page.getByText('Could not find text on this page.')).toHaveCount(0)
+  await expect(page.getByText('The text on this page could not be read.')).toHaveCount(0)
 })
 
 for (const [kind, magic] of [['PDF', '%PDF-'], ['PNG', '\x89PNG'], ['JPEG', '\xff\xd8\xff']] as const)
@@ -155,6 +155,20 @@ test('pages have pictures to move between', async ({ page }) => {
   await expect(page.getByTestId('thumb-2')).toHaveAttribute('aria-current', 'page')
   await expect(page).toHaveURL(/page=3/)
   await expect(page.getByTestId('thumb-2').locator('img')).toHaveJSProperty('complete', true)
+})
+
+test('a photo without text is not treated as a failure', async ({ page }) => {
+  await page.goto('/')
+  const png = Buffer.from(await page.evaluate(async () => {
+    const canvas = Object.assign(document.createElement('canvas'), { width: 400, height: 300 })
+    const paint = canvas.getContext('2d')!
+    paint.fillStyle = '#7a9'
+    paint.fillRect(0, 0, 400, 300)
+    return canvas.toDataURL().split(',')[1]
+  }), 'base64')
+  await page.getByTestId('file-input').setInputFiles({ name: 'field.png', mimeType: 'image/png', buffer: png })
+  await expect(page.getByTestId('no-text')).toBeVisible()
+  await expect(page.locator('.message')).toHaveCount(0)
 })
 
 test('a damaged file is refused in plain words', async ({ page }) => {

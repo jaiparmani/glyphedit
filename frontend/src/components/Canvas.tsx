@@ -3,6 +3,7 @@ import { Image as KonvaImage, Layer, Line, Rect, Stage } from 'react-konva'
 import type { KonvaEventObject } from 'konva/lib/Node'
 import { imageUrl, sourceUrl, withoutUrl } from '../api'
 import { bounds, fitView, toScreen, zoomAt } from '../geometry'
+import type { View } from '../geometry'
 import { cancelDrag, follow, newPress } from '../state/drag'
 import { pickPicture } from '../state/files'
 import { loadImage } from '../state/images'
@@ -117,12 +118,20 @@ export function Canvas({ onViewport }: { onViewport: (size: { w: number; h: numb
     return () => observer.disconnect()
   }, [onViewport])
 
-  // Fit each newly shown page.
-  const fitted = useRef('')
+  // Fit each newly shown page, and again when the phone is turned or the window changes shape
+  // while the page is still as it was fitted.
+  const fitted = useRef<{ key: string; view: View | null; width: number }>({ key: '', view: null, width: 0 })
   useEffect(() => {
-    if (!size.w || !size.h || fitted.current === key) return
-    fitted.current = key
-    store.set({ view: fitView(info.width, info.height, size.w, size.h) })
+    if (!size.w || !size.h) return
+    const last = fitted.current
+    if (last.key === key) {
+      if (last.width === size.w) return // Only the panel or the keyboard opened
+      const now = store.get().view
+      if (now.scale !== last.view?.scale || store.get().session) return
+    }
+    const view = fitView(info.width, info.height, size.w, size.h)
+    fitted.current = { key, view, width: size.w }
+    store.set({ view })
   }, [key, size.w, size.h, info.width, info.height])
 
   // Bring a region chosen from the list into view.
@@ -138,10 +147,25 @@ export function Canvas({ onViewport }: { onViewport: (size: { w: number; h: numb
 
   // Keep the chosen text in sight when the panel or the keyboard takes half of the screen.
   const chosen = session?.region.id
+  const closer = useRef<{ before: View; scale: number } | null>(null)
   useEffect(() => {
     const quad = store.get().session?.quad
+    let now = store.get().view
+    // Small print can not be typed in on a phone, so go closer while typing and back afterwards.
+    if (!editing && closer.current) {
+      if (now.scale === closer.current.scale) store.set({ view: (now = closer.current.before) })
+      closer.current = null
+    }
     if (!quad || !size.h) return
-    const now = store.get().view
+    if (editing && !closer.current && matchMedia('(pointer: coarse)').matches) {
+      const page = bounds(quad)
+      const scale = Math.min(30 / Math.max(1, page.h), (size.w * 0.88) / Math.max(1, page.w), 6)
+      if (scale > now.scale * 1.15) {
+        closer.current = { before: now, scale }
+        now = { scale, x: size.w * 0.06 - page.x * scale, y: size.h / 2 - (page.y + page.h / 2) * scale }
+        store.set({ view: now })
+      }
+    }
     const box = bounds(quad.map((p) => toScreen(now, p)) as typeof quad)
     const edge = 16
     const shift = (from: number, length: number, room: number) =>
@@ -458,8 +482,11 @@ export function Canvas({ onViewport }: { onViewport: (size: { w: number; h: numb
       )}
       {detectFailed && !detecting && (
         <div className="progress">
-          Could not find text on this page. <button onClick={() => void store.detect()}>Try again</button>
+          The text on this page could not be read. <button onClick={() => void store.detect()}>Try again</button>
         </div>
+      )}
+      {current && !regions.length && !detecting && !detectFailed && !findingObjects && !busy && (
+        <div className="progress" role="status" data-testid="no-text">No text found on this page.</div>
       )}
       {!hovered && hoveredObject && (
         <div className="status-line" role="tooltip">

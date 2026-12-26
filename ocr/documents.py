@@ -96,6 +96,7 @@ def png(image):
 class Document:
     def __init__(self, folder, meta):
         self.folder, self.meta, self.lock = folder, meta, threading.RLock()
+        self.reading = threading.Lock()        # Taken before `lock`, never while holding it
         self.objects = Objects(self, object_cache, list_cache)
 
     # Creation -------------------------------------------------------------------------------
@@ -297,7 +298,22 @@ class Document:
 
     # Detection ------------------------------------------------------------------------------
 
-    def regions(self, n, force=False):
+    def detect(self, n, force=False):
+        """The regions of a page, reading it first if needed.
+
+        Reading takes seconds. The document stays free meanwhile, so the page can be shown.
+        """
+        with self.reading:
+            with self.lock:
+                stored = (self.folder / f"t{n}.json").exists() and not (force and not self.edits(n))
+                if stored or self.page(n)["mode"] == "exact":
+                    return self.regions(n, force)
+                image = self.original(n)
+            lines = registry.read(image)
+            with self.lock:
+                return self.regions(n, force, lines)
+
+    def regions(self, n, force=False, lines=None):
         with self.lock:
             info = self.page(n)
             if info["mode"] == "exact":
@@ -309,7 +325,7 @@ class Document:
             path = self.folder / f"t{n}.json"
             if path.exists() and not (force and not self.edits(n)):
                 return json.loads(path.read_text())
-            lines = registry.read(self.original(n))
+            lines = registry.read(self.original(n)) if lines is None else lines
             found, _ = layout.build(self.original(n), lines)
             write(path, json.dumps(found).encode())
             cache.drop(self.meta["id"])

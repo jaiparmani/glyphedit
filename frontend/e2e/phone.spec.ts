@@ -54,3 +54,36 @@ test('two fingers zoom around the point between them', async ({ page }) => {
   })
   await expect(page.locator('output')).not.toHaveText(before!)
 })
+
+test('typing leaves only the page, Cancel and Done, with print large enough to read', async ({ page }, info) => {
+  test.skip(info.project.name !== 'iphone')
+  const regions = await open(page, /clipping/i)
+  const target = line(regions, 'Volunteers')
+  const zoom = page.locator('output')
+  const before = await zoom.textContent()
+  await press(page, target)
+  await page.getByTestId('type').click()
+  const editor = page.getByTestId('inline-editor')
+  await expect(editor).toBeFocused()
+  await expect(page.locator('.modes')).toBeHidden()
+  await expect(page.locator('aside')).toBeHidden()
+  await expect.poll(async () => (await editor.boundingBox())!.width).toBeGreaterThan(page.viewportSize()!.width * 0.6)
+  await editor.fill('Volunteers spent ten years')
+  await page.getByTestId('typing-done').tap()
+  await expect(editor).toHaveCount(0)
+  await expect(page.getByTestId('undo')).toBeEnabled()
+  await expect(zoom).toHaveText(before!)
+})
+
+test('the page is fitted again when the phone is turned', async ({ page }, info) => {
+  test.skip(info.project.name !== 'iphone')
+  await open(page, /clipping/i)
+  for (const size of [{ width: 844, height: 340 }, { width: 390, height: 664 }]) {
+    await page.setViewportSize(size)
+    await expect.poll(async () => {
+      const canvas = (await page.locator('.canvas').boundingBox())!
+      const top = await page.evaluate(() => (window as any).__glyphedit.pageToScreen(0, 0))
+      return top.x >= canvas.x && top.y >= canvas.y && top.x < canvas.x + canvas.width && top.y < canvas.y + canvas.height
+    }).toBe(true)
+  }
+})

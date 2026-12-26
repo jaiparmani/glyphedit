@@ -93,10 +93,23 @@
   .app { height: var(--app-height, 100dvh); min-height: 0; }
   header { padding: 2px max(10px, env(safe-area-inset-right)) 2px max(10px, env(safe-area-inset-left)); }
   main { display: grid; grid-template-columns: minmax(0, 1fr) 270px; }
-  .workspace { height: auto; min-height: 0; }
+  .workspace { height: auto; min-height: 0; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 11fr) minmax(0, 10fr); }
+  .workspace > :not(.modes, .toolbar, .typing) { grid-column: 1 / -1; }
   .modes, .toolbar { flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; padding: 0 6px 0 env(safe-area-inset-left); }
   .toolbar > *, .toolbar button, .modes button { flex: none; white-space: nowrap; }
   .thumbs { display: none; }
   aside { max-height: none; padding: 6px max(10px, env(safe-area-inset-right)) 6px 10px; border-left: 1px solid var(--border); border-top: 0; }
   aside:not(.open) > :not(.tabs) { display: revert; }
+}
+
+/* While typing on a phone, only the page, Cancel and Done are left. */
+.typing { display: none; }
+@media (pointer: coarse) and (max-width: 720px) {
+  .measured { display: none; }
+  main:has(.typing) .modes, main:has(.typing) .toolbar, main:has(.typing) .thumbs, main:has(.typing) aside { display: none; }
+  .typing { order: 3; display: flex; justify-content: space-between; padding: 4px 12px; background: var(--surface); border-top: 1px solid var(--border); }
+  .typing button { min-width: 110px; }
+}
+@media (pointer: coarse) and (max-height: 500px) and (orientation: landscape) {
+  main:has(.typing) .modes { display: none; }
 }

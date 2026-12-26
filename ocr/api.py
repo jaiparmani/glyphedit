@@ -194,6 +194,7 @@ def _file(data, name):
 def list_objects(doc_id: str, n: int, every: bool = False):
     """Pictures and drawings on a page. `every` adds text, vector art, notes and the page."""
     doc = store.get(doc_id)
+    doc.detect(n)                              # Listing needs the text; read it without holding on
     with doc.lock:
         found = doc.objects.count(doc.objects.list(n))
         return [o.public() for o in (doc.objects.others(n) + found if every else found)]
@@ -276,7 +277,7 @@ def show_asset(doc_id: str, key: str, size: int = Query(1600, ge=16, le=6000)):
 @router.post("/documents/{doc_id}/pages/{n}/detect")
 def detect(doc_id: str, n: int, later: BackgroundTasks, force: bool = False):
     doc = store.get(doc_id)
-    regions = doc.regions(n, force)
+    regions = doc.detect(n, force)
     # On a low-memory cloud instance, defer full-page font measurement until needed.
     if (os.environ.get("GLYPHEDIT_HOSTED") != "1" and regions
             and regions[0]["mode"] == "image" and not doc.meta["blocked"]):

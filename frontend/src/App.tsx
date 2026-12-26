@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Canvas } from './components/Canvas'
 import { ExportDialog } from './components/ExportDialog'
-import { ModeBar } from './components/ModeBar'
+import { ModeBar, TypingBar } from './components/ModeBar'
 import { PasswordDialog } from './components/PasswordDialog'
 import { ThemeButton } from './components/ThemeButton'
 import { Inspector } from './components/Inspector'
@@ -171,6 +171,7 @@ export function App() {
         <main>
           <div className="workspace">
             <ModeBar />
+            <TypingBar />
             <Toolbar viewport={viewport} />
             <Canvas onViewport={setViewport} />
             <Thumbnails />

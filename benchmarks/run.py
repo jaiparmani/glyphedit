@@ -246,6 +246,7 @@ def ocr_job(job):
 def export_job(job):
     root, system_fonts, split, n = job
     setup(root, system_fonts)
+    import cv2
     import numpy as np
     import pages
     import pypdfium2
@@ -263,17 +264,23 @@ def export_job(job):
         png = np.asarray(Image.open(BytesIO(export(doc, "png", 0, 95, False)[0])).convert("RGB"))
         jpeg = np.asarray(Image.open(BytesIO(export(doc, "jpeg", 0, 95, False)[0])).convert("RGB"))
         sheet = pypdfium2.PdfDocument(export(doc, "pdf", 0, 95, False)[0])[0]
+        # The picture inside the PDF must be the page itself. A viewer may resample it when drawing,
+        # so the drawing is compared softly: that still catches a wrong place, size or colour.
+        pictures = [o for o in sheet.get_objects() if o.type == 3]
+        stored = np.asarray(pictures[0].get_bitmap(render=False).to_pil().convert("RGB"))
+        soft = lambda a: cv2.GaussianBlur(np.asarray(a, np.float32), (0, 0), 2)
         drawn = np.asarray(sheet.render(scale=shown.shape[1] / sheet.get_width()).to_pil().convert("RGB"))
         result.update(
             png=bool(png.shape == shown.shape and np.array_equal(png, shown)),
             jpeg=float(np.abs(jpeg.astype(int) - shown).mean()),
-            pdf=float(np.abs(drawn[:shown.shape[0], :shown.shape[1]].astype(int) -
-                             shown[:drawn.shape[0], :drawn.shape[1]]).mean()))
+            stored=bool(stored.shape == shown.shape and np.array_equal(stored, shown)),
+            pdf=float(np.abs(soft(drawn[:shown.shape[0], :shown.shape[1]]) -
+                             soft(shown[:drawn.shape[0], :drawn.shape[1]])).mean()))
         doc.move(-1)
         result["undo"] = bool(np.array_equal(doc.current(0), page.image))
         doc.move(1)
         result["redo"] = bool(np.array_equal(doc.current(0), shown))
-        result["ok"] = result["png"] and result["jpeg"] < 3 and result["pdf"] < 2 and \
+        result["ok"] = result["png"] and result["jpeg"] < 3 and result["stored"] and result["pdf"] < 3 and \
             result["undo"] and result["redo"]
     except Exception as exc:
         result.update(ok=False, error=f"{type(exc).__name__}: {exc}")
