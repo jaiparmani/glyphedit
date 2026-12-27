@@ -1,17 +1,26 @@
 """Conservative content-stream edits. Never draw over an existing string."""
+from hashlib import sha1
 from io import BytesIO
 from math import ceil, floor
 
 import pymupdf as pdf
 from PIL import Image, ImageChops, ImageDraw
 from pypdf import PdfReader
-from pypdf.generic import ArrayObject, ByteStringObject, ContentStream, FloatObject
+from pypdf.generic import ArrayObject, ByteStringObject, ContentStream, FloatObject, NameObject
 
 
 LABEL = "Edited with GlyphEdit: text in this image was replaced."
 COPY_LABEL = "Editable copy made from an image with GlyphEdit. Not the original document."
 GAP = -160  # Thousandths of the font size. Wider gaps read as spaces.
 MAX_PAGE = 14400  # Largest page side in points that PDF viewers commonly support.
+
+
+class MissingLetters(ValueError):
+    """The PDF's font has no known shape for some letters."""
+
+    def __init__(self, letters):
+        super().__init__("No verified font codes for " + repr("".join(letters)))
+        self.letters = letters
 
 
 def require(condition, reason):
@@ -84,7 +93,8 @@ def compose(units, value, codes):
             middle.append((char, codes[char], 0))
         else:
             missing.add(char)
-    require(not missing, "No verified font codes for " + repr("".join(sorted(missing))))
+    if missing:
+        raise MissingLetters(sorted(missing))
     result = units[:head] + middle + units[len(units)-tail:]
     # Spacing before the first glyph positions the whole run.
     if not head and units[0][2]:
@@ -129,15 +139,15 @@ def index(data, page):
     fonts = {name: (kind, base, encoding) for _, _, kind, base, name, encoding
              in page.get_fonts()}
     chars = scan(page)
-    cursor, font, stack = 0, None, []
+    cursor, font, stack, em = 0, None, [], 0
     spans, maps = [], {}
     for i, (args, op) in enumerate(stream.operations):
         if op == b"q":
-            stack.append(font)
+            stack.append((font, em))
         elif op == b"Q":
-            font = stack.pop() if stack else None
+            font, em = stack.pop() if stack else (None, 0)
         elif op == b"Tf":
-            font = str(args[0])[1:]
+            font, em = str(args[0])[1:], float(args[1])
         elif op == b"Do":
             obj = source["/Resources"]["/XObject"][args[0]]
             require(obj.get("/Subtype") == "/Image", "Nested graphics are view-only.")
@@ -173,7 +183,7 @@ def index(data, page):
             if box.is_empty or not page.rect.contains(box):
                 continue
             spans.append(dict(id=i, text=value, box=list(box), font=base,
-                              size=round(run[0][5], 2), key=font, start=start,
+                              size=round(run[0][5], 2), key=font, em=em, start=start,
                               count=len(run), units=units))
     require(cursor == len(chars), "Cannot align text and drawing commands.")
     return stream, spans, maps, chars
@@ -190,8 +200,11 @@ def render(page):
     return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
 
 
-def rewrite(data, number, stream, target, array):
-    """Write one changed text operation to a new stream for this page only."""
+def rewrite(data, number, stream, target, array, other=None):
+    """Write one changed text operation to a new stream for this page only.
+
+    `other` sets it in another font, given as (name, file, the font's own name, size).
+    """
     doc, page = open_pdf(data, number)
     turn = page.rotation
     page.set_rotation(0)
@@ -202,7 +215,13 @@ def rewrite(data, number, stream, target, array):
         before = [([args[0]], b"Tw"), ([args[1]], b"Tc")]
     if op in (b"'", b'"'):
         before.append(([], b"T*"))
-    ops[target:target+1] = before + [([array], b"TJ")]
+    drawn = [([array], b"TJ")]
+    if other:
+        name, file, own, em = other
+        page.insert_font(fontname=name, fontbuffer=file)
+        drawn = [([NameObject("/" + name), FloatObject(em)], b"Tf"), *drawn,
+                 ([NameObject("/" + own), FloatObject(em)], b"Tf")]
+    ops[target:target+1] = before + drawn
     changed = ContentStream(None, None)
     changed.operations = ops
     # A new stream avoids changing other pages that share the original.
@@ -217,7 +236,8 @@ def rewrite(data, number, stream, target, array):
     return result, updated, scan(updated)
 
 
-def change(data, number, target, value):
+def change(data, number, target, value, font=None):
+    """Replace one run of text. `font` is a file to set all of it in instead of the PDF's own."""
     require(value.strip() and value.isprintable() and len(value) <= 2000,
             "Enter one printable line of up to 2,000 characters.")
     doc, page = open_pdf(data, number)
@@ -225,23 +245,34 @@ def change(data, number, target, value):
     stream, spans, maps, old = index(data, page)
     span = next((s for s in spans if s["id"] == target), None)
     require(span, "Select an editable text run.")
-    units = compose(span["units"], value, maps[span["key"]])
+    other = None
+    if font:
+        face, name = pdf.Font(fontbuffer=font), "GE" + sha1(font).hexdigest()[:10]
+        lost = sorted({c for c in value if not face.has_glyph(ord(c))})
+        require(not lost, "That font does not have these letters: " + " ".join(lost))
+        units = [(c, face.has_glyph(ord(c)).to_bytes(2, "big"), 0) for c in value]
+        if span["units"][0][2]:                # Spacing before the first glyph places the run
+            units[0] = (*units[0][:2], span["units"][0][2])
+        other = (name, font, span["key"], span["em"])
+    else:
+        units = compose(span["units"], value, maps[span["key"]])
     text = "".join(u[0] for u in units if u[1] is not None)
     a = span["start"]
     b, end = a + span["count"], a + len(text)
-    result, updated, new = rewrite(data, number, stream, target, encode(units))
+    result, updated, new = rewrite(data, number, stream, target, encode(units), other)
     along = old[a][8]
     if len(new) - end == len(old) - b and b < len(old):
         # Text later on the same line starts where this run ends. Hold it in place.
         shift = sum((n - o) * d for n, o, d in zip(new[end][2], old[b][2], along))
         if abs(shift) >= .02:
             result, updated, new = rewrite(data, number, stream, target,
-                                           encode(units, shift / span["size"] * 1000))
+                                           encode(units, shift / span["size"] * 1000), other)
     run = new[a:end]
     require(same(old[:a], new[:a]) and same(old[b:], new[end:]),
             "This would move other text. Try a different length.")
+    look = 5 if font else 4                    # The font's name comes first
     require("".join(chr(c[0]) for c in run) == text and
-            all(c[1] > 0 and c[4:] == old[a][4:] for c in run) and
+            all(c[1] > 0 and c[look:] == old[a][look:] for c in run) and
             all(abs(x - y) < .02 for x, y in zip(run[0][2], old[a][2])),
             "Could not verify the same font and baseline.")
     box = bounds(run)

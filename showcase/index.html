@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>GlyphEdit: change the words, keep the page</title>
+<meta name="description" content="Edit the text and the pictures in scans, photos and PDFs. See hard examples before and after, next to a fresh print of the same words.">
+<link rel="preload" href="type/title.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="band hero">
+<nav><strong>GlyphEdit</strong><a href="../">Open the editor</a></nav>
+<div class="two">
+<div class="say">
+<h1>Change the words. Keep the page.</h1>
+<p>GlyphEdit edits text and pictures in scans, photos and PDFs. It finds the typeface, the weight of every word, the ink and the slope of the line, then prints your words the same way.</p>
+<a class="go" href="../">Open the editor</a>
+<small>Free. No account. Your files stay on your device.</small>
+</div>
+<div><div class="slide" data-start="36">
+<img src="img/guest-before.webp" width="1380" height="1000" draggable="false" alt="Before: Breakfast: served 7:00 to 10:30, every day">
+<img class="new" src="img/guest-after.webp" width="1380" height="1000" draggable="false" alt="Edited: Breakfast: served 6:45 to 11:15, every day">
+<i></i><b>Before</b><b>Edited</b>
+<input type="range" min="0" max="100" step="2" value="36" aria-label="Compare before and edited">
+</div></div>
+</div>
+</header>
+<main>
+<section class="band">
+<div class="head"><h2>One line, three styles</h2>
+<p>“Breakfast” is bold, the times are regular and “every day” is italic, on a tilted card with a coffee ring. Set all of it in one font and the change jumps out. Here only the times change.</p></div>
+<dl class="proof">
+<div><dt>Before</dt><dd><img src="img/guest-before-close.webp" width="831" height="127" loading="lazy" alt="Breakfast: served 7:00 to 10:30, every day"></dd></div>
+<div><dt>Edited with GlyphEdit</dt><dd><img src="img/guest-after-close.webp" width="831" height="127" loading="lazy" alt="Breakfast: served 6:45 to 11:15, every day"></dd></div>
+<div><dt>Printed fresh with the new words, for comparison</dt><dd><img src="img/guest-fresh-close.webp" width="831" height="127" loading="lazy" alt="Breakfast: served 6:45 to 11:15, every day"></dd></div>
+</dl>
+</section>
+<section class="band dark">
+<div class="head"><h2>Text in difficult places</h2>
+<p>Drag the divider on any picture. Under each one is the line up close, and the same line as it looks when the page is made again with the new words.</p></div>
+<div class="cases">
+<article class="case">
+<div class="slide" data-start="47">
+<img src="img/sign-before.webp" width="1560" height="920" loading="lazy" draggable="false" alt="Before: The Old Bakery">
+<img class="new" src="img/sign-after.webp" width="1560" height="920" loading="lazy" draggable="false" alt="Edited: The Old Library">
+<i></i><b>Before</b><b>Edited</b>
+<input type="range" min="0" max="100" step="2" value="47" aria-label="Compare before and edited">
+</div>
+<div class="words"><h3>Painted on wood</h3><p>Blackletter, gold on dark grain, photographed from the side. The new word follows the slope and picks up the light. Look closely above “Library”: the grain is a little smoother where the old word was taller.</p>
+<dl class="proof">
+<div><dt>Before</dt><dd><img src="img/sign-before-close.webp" width="1344" height="391" loading="lazy" alt="The Old Bakery"></dd></div>
+<div><dt>Edited with GlyphEdit</dt><dd><img src="img/sign-after-close.webp" width="1344" height="391" loading="lazy" alt="The Old Library"></dd></div>
+<div><dt>Printed fresh with the new words, for comparison</dt><dd><img src="img/sign-fresh-close.webp" width="1344" height="391" loading="lazy" alt="The Old Library"></dd></div>
+</dl></div>
+</article><article class="case">
+<div class="slide" data-start="53">
+<img src="img/jar-before.webp" width="1400" height="980" loading="lazy" draggable="false" alt="Before: Golden Honey">
+<img class="new" src="img/jar-after.webp" width="1400" height="980" loading="lazy" draggable="false" alt="Edited: Golden Syrup">
+<i></i><b>Before</b><b>Edited</b>
+<input type="range" min="0" max="100" step="2" value="53" aria-label="Compare before and edited">
+</div>
+<div class="words"><h3>Wrapped around a jar</h3><p>The line bends with the glass and a glare runs through it. The small capitals stay small capitals.</p>
+<dl class="proof">
+<div><dt>Before</dt><dd><img src="img/jar-before-close.webp" width="1018" height="236" loading="lazy" alt="Golden Honey"></dd></div>
+<div><dt>Edited with GlyphEdit</dt><dd><img src="img/jar-after-close.webp" width="1018" height="236" loading="lazy" alt="Golden Syrup"></dd></div>
+<div><dt>Printed fresh with the new words, for comparison</dt><dd><img src="img/jar-fresh-close.webp" width="1018" height="236" loading="lazy" alt="Golden Syrup"></dd></div>
+</dl></div>
+</article><article class="case">
+<div class="slide" data-start="41">
+<img src="img/shadow-before.webp" width="1380" height="1020" loading="lazy" draggable="false" alt="Before: Slow Travel">
+<img class="new" src="img/shadow-after.webp" width="1380" height="1020" loading="lazy" draggable="false" alt="Edited: Slow Living">
+<i></i><b>Before</b><b>Edited</b>
+<input type="range" min="0" max="100" step="2" value="41" aria-label="Compare before and edited">
+</div>
+<div class="words"><h3>Under a hard shadow</h3><p>Half of the word is in the sun and half is not. The new letters change brightness where the shadow falls.</p>
+<dl class="proof">
+<div><dt>Before</dt><dd><img src="img/shadow-before-close.webp" width="1201" height="348" loading="lazy" alt="Slow Travel"></dd></div>
+<div><dt>Edited with GlyphEdit</dt><dd><img src="img/shadow-after-close.webp" width="1201" height="348" loading="lazy" alt="Slow Living"></dd></div>
+<div><dt>Printed fresh with the new words, for comparison</dt><dd><img src="img/shadow-fresh-close.webp" width="1201" height="348" loading="lazy" alt="Slow Living"></dd></div>
+</dl></div>
+</article><article class="case">
+<div class="slide" data-start="57">
+<img src="img/night-before.webp" width="1400" height="960" loading="lazy" draggable="false" alt="Before: MIDNIGHT MARKET">
+<img class="new" src="img/night-after.webp" width="1400" height="960" loading="lazy" draggable="false" alt="Edited: MIDNIGHT PARADE">
+<i></i><b>Before</b><b>Edited</b>
+<input type="range" min="0" max="100" step="2" value="57" aria-label="Compare before and edited">
+</div>
+<div class="words"><h3>On bricks, at night</h3><p>Little light, a grainy camera and mortar lines running through the letters.</p>
+<dl class="proof">
+<div><dt>Before</dt><dd><img src="img/night-before-close.webp" width="1141" height="310" loading="lazy" alt="MIDNIGHT MARKET"></dd></div>
+<div><dt>Edited with GlyphEdit</dt><dd><img src="img/night-after-close.webp" width="1141" height="310" loading="lazy" alt="MIDNIGHT PARADE"></dd></div>
+<div><dt>Printed fresh with the new words, for comparison</dt><dd><img src="img/night-fresh-close.webp" width="1141" height="310" loading="lazy" alt="MIDNIGHT PARADE"></dd></div>
+</dl></div>
+</article><article class="case">
+<div class="slide" data-start="27">
+<img src="img/photocopy-before.webp" width="840" height="410" loading="lazy" draggable="false" alt="Before: at the old lighthouse, where the keeper had">
+<img class="new" src="img/photocopy-after.webp" width="840" height="410" loading="lazy" draggable="false" alt="Edited: at the old boathouse, where the keeper had">
+<i></i><b>Before</b><b>Edited</b>
+<input type="range" min="0" max="100" step="2" value="27" aria-label="Compare before and edited">
+</div>
+<div class="words"><h3>A dirty photocopy</h3><p>Typewriter text, crooked, with specks touching the letters. A shorter word goes in and the rest of the line closes up, one typewriter step at a time.</p>
+<dl class="proof">
+<div><dt>Before</dt><dd><img src="img/photocopy-before-close.webp" width="770" height="79" loading="lazy" alt="at the old lighthouse, where the keeper had"></dd></div>
+<div><dt>Edited with GlyphEdit</dt><dd><img src="img/photocopy-after-close.webp" width="770" height="79" loading="lazy" alt="at the old boathouse, where the keeper had"></dd></div>
+<div><dt>Printed fresh with the new words, for comparison</dt><dd><img src="img/photocopy-fresh-close.webp" width="770" height="79" loading="lazy" alt="at the old boathouse, where the keeper had"></dd></div>
+</dl></div>
+</article><article class="case">
+<div class="slide" data-start="41">
+<img src="img/timetable-before.webp" width="1300" height="800" loading="lazy" draggable="false" alt="Before: 14:20">
+<img class="new" src="img/timetable-after.webp" width="1300" height="800" loading="lazy" draggable="false" alt="Edited: 13:55">
+<i></i><b>Before</b><b>Edited</b>
+<input type="range" min="0" max="100" step="2" value="41" aria-label="Compare before and edited">
+</div>
+<div class="words"><h3>One time in a timetable</h3><p>Narrow figures on a tinted, noisy row. The columns stay where they are.</p>
+<dl class="proof">
+<div><dt>Before</dt><dd><img src="img/timetable-before-close.webp" width="585" height="90" loading="lazy" alt="14:20"></dd></div>
+<div><dt>Edited with GlyphEdit</dt><dd><img src="img/timetable-after-close.webp" width="585" height="90" loading="lazy" alt="13:55"></dd></div>
+<div><dt>Printed fresh with the new words, for comparison</dt><dd><img src="img/timetable-fresh-close.webp" width="585" height="90" loading="lazy" alt="13:55"></dd></div>
+</dl></div>
+</article>
+<article class="case wide">
+<div class="slide" data-start="64">
+<img src="img/crumpled-before.webp" width="1320" height="920" loading="lazy" draggable="false" alt="Before: Letters from the Coast">
+<img class="new" src="img/crumpled-after.webp" width="1320" height="920" loading="lazy" draggable="false" alt="Edited: Letters from the Forest">
+<i></i><b>Before</b><b>Edited</b>
+<input type="range" min="0" max="100" step="2" value="64" aria-label="Compare before and edited">
+</div>
+<div class="words"><h3>On crumpled paper</h3><p>The baseline wavers with the folds. A longer word keeps to it.</p>
+<dl class="proof">
+<div><dt>Before</dt><dd><img src="img/crumpled-before-close.webp" width="1069" height="160" loading="lazy" alt="Letters from the Coast"></dd></div>
+<div><dt>Edited with GlyphEdit</dt><dd><img src="img/crumpled-after-close.webp" width="1069" height="160" loading="lazy" alt="Letters from the Forest"></dd></div>
+<div><dt>Printed fresh with the new words, for comparison</dt><dd><img src="img/crumpled-fresh-close.webp" width="1069" height="160" loading="lazy" alt="Letters from the Forest"></dd></div>
+</dl></div>
+</article>
+</div>
+</section>
+<section class="band">
+<div class="head"><h2>Pictures on a crooked scan</h2>
+<p>GlyphEdit finds the pictures on a scanned page, even when the page went in at an angle. Replace, move, resize or remove them.</p></div>
+<div class="cases">
+<article class="case">
+<div class="slide" data-start="50">
+<img src="img/swap-before.webp" width="1240" height="1240" loading="lazy" draggable="false" alt="Before: a sunset photo on a scanned magazine page">
+<img class="new" src="img/swap-after.webp" width="1240" height="1240" loading="lazy" draggable="false" alt="Edited: a morning photo in the same place">
+<i></i><b>Before</b><b>Edited</b>
+<input type="range" min="0" max="100" step="2" value="50" aria-label="Compare before and edited">
+</div>
+<div class="words"><h3>Swap a photo</h3><p>The scan is turned by 1.6°, and so is the new photo. It fills the same corners.</p></div>
+</article>
+<article class="case">
+<div class="slide" data-start="68">
+<img src="img/remove-before.webp" width="1240" height="1240" loading="lazy" draggable="false" alt="Before: a drawing beside the text">
+<img class="new" src="img/remove-after.webp" width="1240" height="1240" loading="lazy" draggable="false" alt="Edited: the drawing is gone and the paper is whole">
+<i></i><b>Before</b><b>Edited</b>
+<input type="range" min="0" max="100" step="2" value="68" aria-label="Compare before and edited">
+</div>
+<div class="words"><h3>Take a drawing out</h3><p>The paper behind it is filled in, with its texture and shading.</p></div>
+</article>
+</div>
+</section>
+<section class="band dark">
+<div class="head"><h2>In a PDF, text stays text</h2></div>
+<article class="case wide">
+<div class="slide" data-start="70">
+<img src="img/brochure-before.webp" width="1400" height="1100" loading="lazy" draggable="false" alt="Before: Eleven quiet coves, open from May until October">
+<img class="new" src="img/brochure-after.webp" width="1400" height="1100" loading="lazy" draggable="false" alt="Edited: Twelve quiet coves, open from May until September">
+<i></i><b>Before</b><b>Edited</b>
+<input type="range" min="0" max="100" step="2" value="70" aria-label="Compare before and edited">
+</div>
+<div class="words">
+<ul class="facts">
+<li><b>You can still select, search and copy it.</b> The PDF’s own text is rewritten. Nothing is flattened into a picture.</li>
+<li><b>Same typeface.</b> This PDF carried only the letters it used, with no “T” or “w” for “Twelve”. GlyphEdit says so and offers the full font before it changes anything.</li>
+<li><b>Checked by a second program.</b> Drawn with the PDF engine used in Chrome, the edited page differs from a newly made one by 0.37 out of 255 levels on average.</li>
+</ul>
+</div>
+</article>
+</section>
+<section class="band score">
+<div class="head"><h2>Measured on pages it had never seen</h2>
+<p>60 test pages with known answers, kept apart from the ones used for tuning. 47 are clean; 13 are low-resolution, noisy scans. They were measured with the desktop version.</p></div>
+<table>
+<thead><tr><th scope="col"><span hidden>Measure</span></th><th scope="col">Clean pages</th><th scope="col">Last version</th><th scope="col">Rough scans</th><th scope="col">Last version</th></tr></thead>
+<tbody>
+<tr><th scope="row">Right typeface ranked first</th><td>99.6%</td><td class="was">97.0%</td><td>98.8%</td><td class="was">93.2%</td></tr>
+<tr><th scope="row">Bold or regular told apart</th><td>100%</td><td class="was">90.9%</td><td>92.9%</td><td class="was">67.1%</td></tr>
+<tr><th scope="row">Words read correctly</th><td>97.9%</td><td class="was">92.2%</td><td>98.4%</td><td class="was">83.6%</td></tr>
+<tr><th scope="row">Typical size error</th><td>0.5%</td><td class="was">1.1%</td><td>1.7%</td><td class="was">4.1%</td></tr>
+<tr><th scope="row">Typical height error of the baseline</th><td>0.08 px</td><td class="was">0.18 px</td><td>0.24 px</td><td class="was">0.38 px</td></tr>
+</tbody>
+</table>
+<p class="note">Typeface figures are for fonts in GlyphEdit’s library. In a separate test with office fonts, Times New Roman, Arial and Courier New were matched to their free twins on 133 of 135 clean lines and Georgia on 15 of 23. Verdana and Trebuchet have no free twin, so you get the closest look instead.</p>
+</section>
+<section class="band">
+<div class="head"><h2>What to know first</h2></div>
+<div class="limits">
+<div><h3>These pages were made for this demo</h3><p>Every document and photo here is synthetic, so that a fresh print exists to compare with. The edits are the desktop version’s own output, not retouched.</p></div>
+<div><h3>Not for official papers</h3><p>Pages that look like identity documents, bank papers or certificates cannot be rewritten. You can add a visible note beside the text instead.</p></div>
+<div><h3>Edits are on record</h3><p>Every export carries a list of what was changed. A small “edited” label on the page is on unless you turn it off.</p></div>
+<div><h3>Where it struggles</h3><p>Handwriting, strong blur and very small text match poorly. If your typeface is not in the library, you get the closest five to choose from. Hindi in scans is not supported yet.</p></div>
+</div>
+</section>
+</main>
+<section class="band end">
+<h2>Try it on your own page</h2>
+<a class="go" href="../">Open the editor</a>
+<footer>
+<span>Works in the browser on phones and computers. The first visit downloads the recognition models.</span>
+<span><a href="https://github.com/jaiparmani/glyphedit">Source code and full benchmark</a></span>
+</footer>
+</section>
+<script type="module" src="slide.js"></script>
+</body>
+</html>
