@@ -213,11 +213,13 @@ def outline(image, quad, loose=False):
         inner = _crossing([e["line"] if e else (lines[i][0] - _outward(q, i) * depth, lines[i][1])
                            for i, e in enumerate(inside)])
     soft = np.median([e["soft"] for e in (inside if rim else chosen) if e])
+    inside = _corner(view, inner, floor, size - 2 * depth) if rim else 0.
+    radius = _corner(view, found, floor, size)
+    if rim and abs(radius - inside - depth) > max(3, .5 * depth):
+        radius = inside + depth if inside else 0.  # The rim's own outline is often faint
     move = lambda c: None if c is None else (c + (x0, y0) + .5).round(3).tolist()
     return dict(quad=move(found), inner=move(inner), depth=round(depth, 2),
-                radius=round(_corner(view, found, floor, size), 2),
-                inside=round(_corner(view, inner, floor, size - 2 * depth), 2) if rim else 0.,
-                oval=False, soft=round(float(np.clip(soft, .3, 4)), 3))
+                radius=round(radius, 2), inside=round(inside, 2), oval=False, soft=round(float(np.clip(soft, .3, 4)), 3))
 
 
 def _corner(view, quad, floor, size):

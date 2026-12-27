@@ -65,10 +65,12 @@ def fit(picture, w, h):
     return np.asarray(Image.fromarray(picture).resize((w, h), Image.LANCZOS, box=(x, y, x + cw, y + ch)))
 
 
-def ink(picture, paper, black):
-    """Print: white is the paper, black is the ink."""
-    x = picture.astype(np.float32) / 255
-    return np.float32(black) + (np.float32(paper) - np.float32(black)) * x
+def ink(picture, paper, black, flat=False):
+    """Print: white is the paper, black is the ink. Printers scale light itself; `flat` scales the
+    stored values instead, as a faded copy does."""
+    g = 1 if flat else 2.2
+    x, white, black = ((np.asarray(v, np.float32) / 255) ** g for v in (picture, paper, black))
+    return 255 * (black + (white - black) * x) ** (1 / g)
 
 
 def screen(grey, period, angle):
@@ -168,7 +170,7 @@ def blocky(picture):
     paper = (240, 238, 232)
     sheet = Sheet(900, 900, paper)
     text(sheet, 60, 90, 4, 28, 44)
-    sheet.base[260:680, 60:660] = ink(fit(picture, 600, 420), paper, (24, 24, 26))
+    sheet.base[260:680, 60:660] = ink(fit(picture, 600, 420), paper, (24, 24, 26), True)
     text(sheet, 60, 750, 3, 28, 44, start=4)
     shot = sheet.finish(.6, 2, 21)
     shot.where = box(60, 260, 600, 420)
@@ -227,7 +229,7 @@ def tiny(picture):
     """A small picture beside text."""
     paper = (238, 230, 212)
     sheet = Sheet(700, 420, paper)
-    sheet.base[60:126, 50:138] = ink(fit(picture, 88, 66), paper, (40, 36, 34))
+    sheet.base[60:126, 50:138] = ink(fit(picture, 88, 66), paper, (40, 36, 34), True)
     text(sheet, 170, 90, 5, 24, 38)
     shot = sheet.finish(.7, 3, 41)
     shot.where = box(50, 60, 88, 66)
