@@ -23,6 +23,12 @@ LABEL = "Edited with GlyphEdit: an image on this page was changed."
 MAX_POINTS = 5000
 
 
+def snug(box):
+    """The frame for page pixels: a hair smaller, or viewers smooth them over a pixel more."""
+    x0, y0, x1, y1 = box[0] + .002, box[1] + .002, box[2] - .002, box[3] - .002
+    return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+
+
 def _round(quad):
     return [[round(float(v), 3) for v in p] for p in quad]
 
@@ -560,8 +566,7 @@ class Objects:
 
         def laid(walker, pixels, box):
             """Page pixels drawn exactly where they belong."""
-            x0, y0, x1, y1 = box
-            m = native.picture_matrix([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], FULL, False, False, back)
+            m = native.picture_matrix(snug(box), FULL, False, False, back)
             ref = assets.embed_pixels(opened, pixels)
             return [([], b"q"), *drawn(walker, walker.name("/XObject", f"{ref} 0 R"), m), ([], b"Q")]
 
@@ -585,8 +590,11 @@ class Objects:
             start = [([], b"q"), *clip, *faded(walker, alpha * e["opacity"])]
             shape = (e["quad"], e["crop"], e["flip_h"], e["flip_v"])
             if e["asset"]:
-                turned = assets.turn(assets.read(self.assets, e["asset"])["orientation"])
-                m = native.picture_matrix(*shape, back, turned)
+                meta = assets.read(self.assets, e["asset"])
+                (x0, y0), _, (x1, y1), _ = e["quad"]
+                if [x1 - x0, y1 - y0] == [meta["width"], meta["height"]] and x0 % 1 == y0 % 1 == 0:
+                    shape = (snug((x0, y0, x1, y1)), *shape[1:])
+                m = native.picture_matrix(*shape, back, assets.turn(meta["orientation"]))
                 return start + drawn(walker, walker.name("/XObject", embed(e["asset"])), m) + \
                     [([], b"Q")]
             source = self._original(*(e.get("from") or (n, e["id"])))
@@ -640,9 +648,7 @@ class Objects:
                 for e in items:                # Cover every old place before drawing anything
                     if self._swaps(e):
                         continue
-                    x0, y0, x1, y1 = e["patch"]["box"]
-                    m = native.picture_matrix([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], FULL,
-                                              False, False, back)
+                    m = native.picture_matrix(snug(e["patch"]["box"]), FULL, False, False, back)
                     out += [([], b"q"), *drawn(walker, walker.name(
                         "/XObject", embed(e["patch"]["asset"])), m), ([], b"Q")]
                 for e in items:
