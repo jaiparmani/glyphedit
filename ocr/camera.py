@@ -187,6 +187,11 @@ class Noise:
     mix: np.ndarray                            # 3x3, turns unit luma-like noise into RGB
     spectrum: np.ndarray                       # Amplitude at each frequency of a TILE block
 
+    @cached_property
+    def mixed(self):
+        """Brightness variation of `field`. Colour noise partly cancels out in brightness."""
+        return float((self.field(4 * TILE, 4 * TILE, 1) @ LUMA).std())
+
     def field(self, h, w, seed):
         """Unit-strength RGB noise with the page's coarseness and colour."""
         rng = np.random.default_rng(seed)
