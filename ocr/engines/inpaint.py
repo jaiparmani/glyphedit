@@ -57,12 +57,15 @@ class TeleaInpainter:
 
 
 GREY = np.float32([.3, .59, .11])
+HUES = np.float32([[.299, .587, .114], [1, 0, -1], [-.5, 1, -.5]])      # Light and two colour differences
 
 
-def _pattern(grey, clean):
+def _pattern(grey, clean, near=None):
     """Strength of what is drawn on the surface, in grey levels, well away from ink."""
     rough = np.abs(cv2.GaussianBlur(grey, (0, 0), 1.5) - cv2.blur(grey, (25, 25)))
     away = cv2.erode(clean.astype(np.uint8), np.ones((25, 25), np.uint8)) > 0
+    if near is not None and (away & near).sum() > 400:
+        away &= near
     return float(np.percentile(rough[away], 80)) if away.sum() > 100 else 0.
 
 
@@ -79,7 +82,7 @@ def halo(image, mask, avoid):
     if not ink.any() or beyond.sum() < 400 or TextureInpainter._is_drawn(image, any_ink):
         return mask
     source = image.astype(np.float32)
-    if _pattern(source @ GREY, ~any_ink) > 7.5:
+    if _pattern(source @ GREY, ~any_ink, _around(mask > 0, 64)) > 7.5:
         return mask                            # A photo hides ripples better than any filling
     near = (cv2.dilate(ink, square(35)) > 0) & ~any_ink
     paper = TextureInpainter._smooth(source, ~any_ink & (beyond | ~near), 6.)
@@ -100,6 +103,12 @@ def halo(image, mask, avoid):
     odd = cv2.morphologyEx((odd & ~any_ink | (ink > 0)).astype(np.uint8), cv2.MORPH_CLOSE, square(5)) > 0
     odd = (cv2.dilate(odd.astype(np.uint8), square(3)) > 0) & ~own
     return np.where((odd & ~others) | (ink > 0), 255, 0).astype(np.uint8)
+
+
+def _around(hole, reach):
+    """Everything within reach of the hole."""
+    return cv2.boxFilter(hole.astype(np.float32), -1, (2 * int(reach) + 1,) * 2, normalize=False,
+                         borderType=cv2.BORDER_CONSTANT) > .5
 
 
 class TextureInpainter:
@@ -197,10 +206,10 @@ class TextureInpainter:
             hole.astype(np.uint8), 1, 1, 1, 1, cv2.BORDER_CONSTANT), cv2.DIST_L2, 3).max())
         grid, corner, jump = self._grid(source, blocked)
         clean = self._clean(source, hole, blocked, grid, corner)
-        sigma = float(np.clip(3 * depth, 12, 64))
+        sigma, nearby = float(np.clip(3 * depth, 12, 64)), _around(hole, 2 * depth + 48)
         # Ripples beside the ink average out, so those pixels still tell the light, with less say.
         # Where the picture itself is far stronger than ripples, they are as good as any.
-        dirty = float(np.clip(.25 + (_pattern(source @ GREY, clean) - 5) / 12, .25, 1))
+        dirty = float(np.clip(.25 + (_pattern(source @ GREY, clean, nearby) - 5) / 12, .25, 1))
         trust = np.where(blocked, 0, np.where(clean, 1, dirty)).astype(np.float32)
         base = self._smooth(source, trust, sigma)
         detail = source - base
@@ -213,6 +222,12 @@ class TextureInpainter:
             source, plain = source - rules, clean & ~near
             base = self._smooth(source, trust * ~near, sigma)
             detail = source - base
+        odd = self._odd(source, plain, ~blocked if rules is None else ~blocked & ~near, hole, nearby)
+        if odd is not None:
+            trust, clean, plain = np.where(odd, 0, trust), clean & ~odd, plain & ~odd
+            base = self._smooth(source, trust * (plain | ~clean), sigma)
+            detail = source - base
+        smooth = base
         streaks = self._streaks(detail, trust * (plain | ~clean), plain, depth)
         if streaks is not None:
             # What fades towards the middle of a letter is made up from copied streaks.
@@ -225,14 +240,23 @@ class TextureInpainter:
         feature = np.dstack([full @ GREY, .5 * (full[..., 0] - full[..., 2]),
                              .25 * base.mean(2)]).astype(np.float32)
         # A strong pattern must line up, and hides the blocks of the compression.
-        coarse = cv2.GaussianBlur(feature[..., 0], (0, 0), 1.5)[clean]
+        coarse = cv2.GaussianBlur(feature[..., 0], (0, 0), 1.5)
+        coarse = coarse[clean & nearby if (clean & nearby).sum() > 400 else clean]
         if np.percentile(np.abs(coarse), 80) > max(1.6 * spread, 6 * jump):
             grid = 1
+        # The filling may hold no colour that the paper right beside it does not have.
+        hue = lambda m: cv2.transform(cv2.GaussianBlur(m.astype(np.float32), (0, 0), 1), HUES)
+        around = hue(source - smooth)
+        usual = around[plain & nearby] if (plain & nearby).any() else around[plain]
+        usual = 1.5 + spread + 4 * np.median(np.abs(usual - np.median(usual, 0)), 0).astype(np.float32)
+        low, high = self._range(around, plain, usual)
+        streaked = hue(streaks) if streaks is not None else 0
+        limits = hue(full), low - streaked, high - streaked
         shifts = self._shifts(feature, hole, trust, clean, depth, grid, spread)
         # Areas should be as rough as what surrounds them, neither smoother nor busier.
         busy = [np.abs(feature[..., 0] - cv2.GaussianBlur(feature[..., 0], (0, 0), 1.5)), np.abs(feature[..., 0])]
         busy = self._smooth(np.dstack(busy), trust == 1, max(4, .5 * depth))
-        field, g, strain = self._assign(feature, np.log(busy + .3 * spread), hole, trust, clean, depth, shifts, spread)
+        field, g, strain = self._assign(feature, np.log(busy + .3 * spread), hole, trust, clean, depth, shifts, spread, limits)
         level = self._level(detail, full, hole, trust, clean, shifts, field, g)
         big = lambda m: np.repeat(np.repeat(m, g, 0), g, 1)[:h, :w]
         # Grain hides a clean cut. A strong pattern does not, so there the areas fade into each other.
@@ -245,7 +269,110 @@ class TextureInpainter:
         poor = share < .05
         if poor.any():
             out[hole] = np.where(poor[:, None], self._grain(base + level, detail, clean)[hole], out[hole])
+        # What still differs from the surroundings gives way to plain paper with its grain.
+        low, high = self._range(around, plain, 1.5 * usual)
+        seen = hue(np.where(hole[..., None], out, np.where(trust[..., None] > 0, source, smooth)) - smooth)
+        wrong = hole & (np.maximum(low - seen, seen - high).max(2) > 0)
+        if wrong.any():
+            wrong = hole & (cv2.dilate(wrong.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0)
+            out[wrong] = self._plain(out, smooth, detail, hole, wrong, plain)[wrong]
         return np.clip(np.round(out if rules is None else out + rules), 0, 255)
+
+    @staticmethod
+    def _odd(source, clean, seen, hole, nearby):
+        """Specks, stamps and coloured things on otherwise even paper, or None."""
+        h, w = hole.shape
+        good = seen & _around(hole, 14)
+        if good.sum() < 400:
+            return None
+        xs, ys = np.nonzero(good.T)            # From left to right
+        pick = np.linspace(0, len(ys) - 1, min(len(ys), 6000)).astype(int)
+        ys, xs = ys[pick], xs[pick]
+        soft = cv2.blur(source, (3, 3))
+        # The paper is a smooth bowl through what lies around the hole. A few turns drop what sticks out.
+        terms = lambda y, x: np.stack([np.ones_like(x), x, y, x * x, x * y, y * y], -1)
+        scale = np.float32(max(h, w))
+        A, B = terms(ys / scale, xs / scale).astype(np.float64), soft[ys, xs].astype(np.float64)
+        weight = 1 / (1 + (np.abs(B - np.median(B, 0)).max(1) / 12) ** 2)
+        for _ in range(6):
+            fit = np.linalg.lstsq(A * weight[:, None], B * weight[:, None], rcond=None)[0]
+            off = np.abs(B - A @ fit).max(1)
+            usual = float(np.median(off))
+            weight = 1 / (1 + (off / (3 * usual + 1)) ** 2)
+        limit = max(14, 7 * usual)
+        if limit > 40:
+            return None                        # Among strong patterns nothing is odd
+        fits = A[off < limit] @ fit
+        if len(fits) < .6 * len(off):
+            return None
+        y, x = np.mgrid[:h, :w].astype(np.float32) / scale
+        paper = np.clip(terms(y, x) @ fit.astype(np.float32), fits.min(0) - 4, fits.max(0) + 4)
+        odd = (np.abs(soft - paper).max(2) > limit) & seen
+        some = odd[good].any() or (odd & nearby).any()
+        # Large areas that the hole reaches into belong to the surface: the dark side of a shadow, a photo.
+        solid = cv2.morphologyEx(odd.astype(np.uint8), cv2.MORPH_OPEN, np.ones((15, 15), np.uint8))
+        thin = odd
+        if solid.any():
+            count, names = cv2.connectedComponents(cv2.dilate(solid, np.ones((21, 21), np.uint8)))
+            part = _around(hole, 5) & odd & (names > 0)
+            touch = np.zeros(count, bool)
+            touch[names[part]] = True
+            odd, thin = odd & ~touch[names], odd & (names == 0)
+        # Lines and dots all over are the pattern of the paper.
+        parts = [thin[y, x].mean() for y, x in zip(np.array_split(ys, 8), np.array_split(xs, 8))]
+        if not some or not odd.any() or np.median(parts) > .05 or (clean & ~odd).sum() < min(400, hole.sum()):
+            return None
+        return (cv2.dilate(odd.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0) & ~hole
+
+    @staticmethod
+    def _range(value, good, room):
+        """The lowest and highest value of the good pixels nearest to each pixel."""
+        h, w = good.shape
+        s = 4
+        H, W = -(-h // s), -(-w // s)
+        lows, highs = np.where(good[..., None], value, 1e6), np.where(good[..., None], value, -1e6)
+        cut = lambda m, fill, op: op(op(cv2.copyMakeBorder(
+            m.astype(np.float32), 0, H * s - h, 0, W * s - w, cv2.BORDER_CONSTANT, value=(fill,) * 3
+        ).reshape(H, s, W, s, 3), 3), 1)
+        low, high = cut(lows, 1e6, np.min), cut(highs, -1e6, np.max)
+        near = np.ones((3, 3), np.uint8)
+        wide = np.ones((13, 13), np.uint8)
+        low, high = cv2.erode(low, wide), cv2.dilate(high, wide)
+        empty = low[..., 0] > 1e5
+        while empty.any() and not empty.all():
+            low = np.where(empty[..., None], cv2.erode(low, near), low)
+            high = np.where(empty[..., None], cv2.dilate(high, near), high)
+            empty = low[..., 0] > 1e5
+        room = room + .25 * (high - low)
+        grow = lambda m: cv2.resize(m, (W * s, H * s), interpolation=cv2.INTER_LINEAR)[:h, :w]
+        return grow(low - room), grow(high + room)
+
+    @staticmethod
+    def _plain(out, smooth, detail, hole, wrong, clean):
+        """Paper without any marks, for the places given: the light around them and the finest grain."""
+        fine = detail - cv2.GaussianBlur(detail, (0, 0), 2)
+        calm = (cv2.erode(clean.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0)
+        known = ((hole | clean) & ~wrong).astype(np.float32)
+        paper = smooth + TextureInpainter._smooth(out - smooth, known, 4)
+        ys, xs = np.nonzero(wrong)
+        value = TextureInpainter._grain(paper, fine, calm if calm.any() else clean)
+        # Real grain from one place nearby where that can be had, else made up.
+        best, h, w = None, *hole.shape
+        y0, y1, x0, x1 = ys.min(), ys.max(), xs.min(), xs.max()
+        for k in range(1, 40):
+            for dy, dx in ((0, 8 * k), (0, -8 * k), (8 * k, 0), (-8 * k, 0)):
+                if y0 + dy < 0 or x0 + dx < 0 or y1 + dy >= h or x1 + dx >= w:
+                    continue
+                share = calm[ys + dy, xs + dx].mean()
+                if best is None or share > best[0]:
+                    best = share, dy, dx
+            if best and best[0] > .98:
+                break
+        if best:
+            y, x = ys + best[1], xs + best[2]
+            take = calm[y, x]
+            value[ys[take], xs[take]] = (paper[ys, xs] + fine[y, x])[take]
+        return value
 
     @staticmethod
     def _gather(full, clean, hole, shifts, field, fade):
@@ -687,7 +814,7 @@ class TextureInpainter:
         fine = (grey - cv2.blur(grey, (3, 3)))[clean] * 1.06
         return max(.3, 1.4826 * float(np.median(np.abs(fine))))
 
-    def _assign(self, feature, busy, hole, trust, clean, depth, shifts, spread):
+    def _assign(self, feature, busy, hole, trust, clean, depth, shifts, spread, limits):
         """Give each pixel the shift that suits its surroundings and its neighbours best."""
         h, w = hole.shape
         g = 1 if depth < 2.5 else 2
@@ -715,6 +842,9 @@ class TextureInpainter:
         choice = np.arange(len(shifts))
         rows, cols = cells[0] * g + top, cells[1] * g + left
         rough = busy[rows, cols]
+        colour, low, high = limits[0], limits[1][rows, cols], limits[2][rows, cols]
+        known = colour[clean]
+        strange = bool((known.min(0) < low.max(0)).any() or (known.max(0) > high.min(0)).any())
 
         def costs(choice, weight):
             near = cv2.GaussianBlur(weight, (0, 0), sigma) + 1e-4
@@ -736,6 +866,10 @@ class TextureInpainter:
                 table[n][ok[cells] == 0] = 1e6
                 y, x = np.clip(cells[0] * g + dy, 0, h - 1), np.clip(cells[1] * g + dx, 0, w - 1)
                 table[n] += 1.5 * np.abs(busy[y, x] - rough).sum(1)
+                if strange:
+                    seen = colour[y, x]
+                    over = np.maximum(np.maximum(low - seen, seen - high), 0).max(1)
+                    table[n] += np.minimum(4 * over, 60)
             return table
 
         def settle(table, choice, rounds):
