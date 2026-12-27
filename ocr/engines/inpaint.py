@@ -281,7 +281,9 @@ class TextureInpainter:
         # Ripples around compressed letters look like marks, but are far weaker than the ink.
         ripple = .25 * float(np.percentile(np.abs(grey[hole]), 75))
         limit = max(5, 3 * spread)
-        marks = ((np.abs(grey) > np.where(clean, limit, max(limit, ripple))) & known).astype(np.uint8)
+        size = np.where(known, np.abs(grey), 0)
+        limit = np.maximum(np.where(clean, limit, max(limit, ripple)), .25 * cv2.dilate(size, np.ones((9, 9), np.uint8)))
+        marks = (size > limit).astype(np.uint8)
         nothing = None, None
         if marks.sum() < 30 or marks.sum() > .25 * known.sum():
             return nothing
