@@ -207,7 +207,7 @@ class Dots:
         return out
 
 
-def find_dots(image, quad):
+def find_dots(image, quad, soft):
     """The print screen of the picture in `quad`, or None."""
     x0, y0, x1, y1 = (int(v) for v in bounds(quad))
     n = 128
@@ -245,7 +245,7 @@ def find_dots(image, quad):
         tone = np.clip((_blur(tile, 6) - low) / max(high - low, 8), 0, 1)
         if not .2 < tone.mean() < .8:
             continue
-        hard = (tone > dots.rank((x, y, x + n, y + n), c)).astype(np.float32) * (high - low)
+        hard = _blur((tone > dots.rank((x, y, x + n, y + n), c)).astype(np.float32), soft) * (high - low)
         seen, full = (np.abs(np.fft.fft2((t - t.mean()) * window)) for t in (tile, hard))
         spot = np.zeros((n, n), bool)
         for a, b in waves[c]:
@@ -370,7 +370,7 @@ def study(image, quad, spot=None, old=True):
         white, black, grey = np.full(3, 255.), np.zeros(3), 0.
     if neutral and not clean:
         grey, white, black = 1., np.full(3, white @ LUMA), np.full(3, black @ LUMA)
-    dots = find_dots(image, q) if old and not clean else None
+    dots = find_dots(image, q, float(soft)) if old and not clean else None
     return Look(clean, sheet, np.float32(white), np.float32(black), grey, neutral, float(soft), cam,
                 (box[0], box[1]), dots)
 
@@ -524,10 +524,10 @@ def printed(look, art, edit, shape, box, radius=0., oval=False):
         level = np.clip(np.float32(colour) / 255, 0, 1)
         if look.grey > .5:
             level = np.repeat((level @ LUMA)[..., None], 3, 2)
-        level = np.power(np.maximum(level, 0), GAMMA * .75)   # Dots spread, so tones print darker
-        level = look.dots.screen(level, box, extra)
-        colour = 255 * np.power(np.clip(level, 0, 1.2), 1 / (GAMMA * .75))
-        colour = look.tone(colour, light)
+        # Dots spread on paper, so tones print darker. Ink and paper mix as the scanner stores them.
+        level = look.dots.screen(np.power(level, 1.3), box, look.soft)
+        colour = (look.black + (look.white - look.black) * np.clip(level, -.05, 1.1)) * light
+        colour = colour.astype(np.float32)
     else:
         colour = _blur(look.tone(np.clip(colour, 0, 255), light), extra)
     d = depth(shape, radius, oval, box)
