@@ -191,32 +191,54 @@ def paper(image, quad, holes=None):
 class Dots:
     """A print screen: two waves in cycles per pixel, for each colour channel."""
     waves: list
-    amount: float
+    amount: float = 1.
+    soft: float = .7                           # Blur of the dots before a copier raised the contrast
+    contrast: float = 0.                       # Steepness of the copier's curve, 0 for none
 
-    def rank(self, box, channel):
-        """The tone at which each pixel gets no ink, from 0 to 1."""
+    def hard(self, tone, box, channel):
+        """Dots for tones from 0 (ink) to 1 (paper), drawn finely and averaged down to pixels."""
         x0, y0, x1, y1 = box
-        x = np.arange(x0, x1, dtype=np.float32)
-        y = np.arange(y0, y1, dtype=np.float32)[:, None]
-        parts = [np.cos(2 * np.pi * (a * x + b * y)) for a, b in self.waves[channel]]
-        u = np.linspace(0, 1, 64, endpoint=False)
-        c = np.cos(2 * np.pi * u)
-        table = np.sort((c[:, None] + c).ravel())
-        wave = (parts[0] + parts[1]).astype(np.float32)
-        return np.interp(wave, table, np.linspace(0, 1, len(table))).astype(np.float32)
+        (a, b), (c, d) = self.waves[channel]
+        n = int(np.clip(np.ceil(16 * np.hypot(a, b)), 2, 5))
+        u = np.cos(2 * np.pi * np.linspace(0, 1, 128, endpoint=False))
+        table = np.sort((u[:, None] + u).ravel())[::16]
+        ranks = np.linspace(0, 1, len(table))
+        x = x0 + (np.arange((x1 - x0) * n) + .5) / n - .5
+        out = np.empty(tone.shape, np.float32)
+        for top in range(0, y1 - y0, 128):     # In bands, for memory
+            part = tone[max(0, top - 1):top + 129]
+            rows = min(128, y1 - y0 - top)
+            fine = cv2.resize(part, None, fx=n, fy=n, interpolation=cv2.INTER_LINEAR)
+            fine = fine[(top > 0) * n:][:rows * n]
+            y = (y0 + top + (np.arange(rows * n) + .5) / n - .5)[:, None]
+            # A sum of cosines, split so that only outer products are needed
+            wave = np.zeros((rows * n, len(x)), np.float32)
+            for p, q in ((a, b), (c, d)):
+                e, g = 2 * np.pi * p * x, 2 * np.pi * q * y
+                wave += (np.cos(g) * np.cos(e) - np.sin(g) * np.sin(e)).astype(np.float32)
+            level = np.interp(fine.ravel(), ranks, table).astype(np.float32).reshape(fine.shape)
+            ink = np.clip((level - wave) * 3 + .5, 0, 1)
+            out[top:top + rows] = cv2.resize(ink, (len(x) // n, rows), interpolation=cv2.INTER_AREA)
+        return out
 
-    def screen(self, tone, box, soft):
-        """Turn tones (0 ink, 1 paper) into dots."""
-        out = tone.copy()
-        pale = .35 / max(np.hypot(*self.waves[0][0]) * 12, .5)
+    def curve(self, x):
+        """The copier's contrast."""
+        if not self.contrast:
+            return x
+        low, high = (1 / (1 + np.exp(-self.contrast * (v - .5))) for v in (0, 1))
+        return (1 / (1 + np.exp(-self.contrast * (x - .5))) - low) / (high - low)
+
+    def screen(self, tone, box):
+        """Turn tones (0 ink, 1 paper) into dots as the page shows them."""
+        out = np.empty_like(tone)
         for c in range(3):
-            if self.waves[c] is None:
-                continue
             if c and self.waves[c] is self.waves[0] and np.array_equal(tone[..., c], tone[..., 0]):
                 out[..., c] = out[..., 0]
                 continue
-            hard = np.clip((tone[..., c] - self.rank(box, c)) / pale + .5, 0, 1)
-            out[..., c] += self.amount * (_blur(hard, soft) - _blur(tone[..., c], soft))
+            out[..., c] = _blur(tone[..., c], self.soft)
+            if self.waves[c] is not None:
+                out[..., c] += self.amount * (_blur(self.hard(tone[..., c], box, c), self.soft) - out[..., c])
+            out[..., c] = self.curve(out[..., c])
         return out
 
 
@@ -235,38 +257,109 @@ def find_dots(image, quad, soft):
              for x in np.linspace(x0, x1 - n, min(6, (x1 - x0) // n + 1))]
     waves, strength = [], []
     same = np.array_equal(image[y0:y1:7, x0:x1:7, 0], image[y0:y1:7, x0:x1:7, 2])
+    along = np.subtract(quad[1], quad[0])
     for c in range(1 if same else 3):
         tiles = np.stack([image[y:y+n, x:x+n, c] for y, x in spots]).astype(np.float32)
-        tiles -= tiles.mean((1, 2), keepdims=True)
-        power = (np.abs(np.fft.fft2(tiles * window)) ** 2).mean(0)
-        found = _peaks(power, fx, fy, radius)
-        waves.append(found and found[0])
+        level = tiles - tiles.mean((1, 2), keepdims=True)
+        powers = np.abs(np.fft.fft2(level * window)) ** 2
+        found = _peaks(powers.mean(0), fx, fy, radius)
+        if found and not _printed_dots(tiles, powers, found[0], fx, fy, radius, along):
+            found = None
+        waves.append(found and _exact(image[y0:y1, x0:x1, c], found[0]))
         strength.append(found[1] if found else 0)
     if same:
         waves, strength = waves * 3, strength * 3
-    if not any(waves):
+    if not any(waves) or sum(map(bool, waves)) == 1 and not same:  # Real screens show in most colours
         return None
-    if sum(map(bool, waves)) == 1 and not same:  # Real screens show in most colours
-        return None
-    dots = Dots(waves, 1.)
-    # Compare the wave's strength with what full dots would give at this softness.
     c = int(np.argmax(strength))
-    gains = []
-    for y, x in spots:
-        tile = image[y:y+n, x:x+n, c].astype(np.float32)
-        low, high = np.percentile(tile, (2, 98))
-        tone = np.clip((_blur(tile, 6) - low) / max(high - low, 8), 0, 1)
-        if not .2 < tone.mean() < .8:
-            continue
-        hard = _blur((tone > dots.rank((x, y, x + n, y + n), c)).astype(np.float32), soft) * (high - low)
-        seen, full = (np.abs(np.fft.fft2((t - t.mean()) * window)) for t in (tile, hard))
-        spot = np.zeros((n, n), bool)
-        for a, b in waves[c]:
-            for s in (1, -1):
-                spot |= np.hypot(fx - s * a, fy - s * b) < 1.6 / n
-        gains.append(np.sqrt((seen[spot] ** 2).sum() / max((full[spot] ** 2).sum(), 1e-6)))
-    dots.amount = float(np.clip(np.median(gains), 0, 1.15)) if gains else .5
-    return dots
+    return _fitted(waves, [image[y:y+n, x:x+n, c].astype(np.float32) for y, x in spots], c, soft)
+
+
+def _printed_dots(tiles, powers, waves, fx, fy, radius, along):
+    """Whether two waves are dots across the picture, and not a grid of lines or a pattern in it."""
+    n = len(fx)
+    ring = (radius > 1 / 16) & (radius < .47)
+    near = [np.minimum(np.hypot(fx - a, fy - b), np.hypot(fx + a, fy + b)) < 1.6 / n for a, b in waves]
+    typical = np.array([np.median(p[ring]) for p in powers]) + 1e-3
+    seen = np.min([powers[:, m].max(1) / typical for m in near], 0) > 25
+    low, high = np.percentile(tiles, (3, 97))
+    rel = (tiles - low) / max(high - low, 8)
+    middle = rel.mean((1, 2))
+    fair = (middle > .15) & (middle < .85)     # Full ink and bare paper show no dots
+    if fair.sum() < 1 or (seen & fair).sum() < .6 * fair.sum() or seen.mean() < .3:
+        return False
+    angle = np.degrees(np.arctan2(waves[0][1], waves[0][0]) - np.arctan2(along[1], along[0])) % 90
+    if min(angle, 90 - angle) > 4:
+        return True
+    # Upright: lines leave most of the surface in one tone, dots grow and shrink with the picture.
+    use = rel[seen & fair]
+    sizes = np.array([(t < (t.min() + t.max()) / 2).mean() for t in use])
+    return len(use) > 3 and np.ptp(sizes) > .15 and np.median(np.minimum(sizes, 1 - sizes)) > .22
+
+
+def _exact(plane, waves):
+    """Pitch and angle measured over the whole picture, for a square screen."""
+    h, w = (min(v, 640) for v in plane.shape)
+    top, left = (plane.shape[0] - h) // 2, (plane.shape[1] - w) // 2
+    part = plane[top:top+h, left:left+w].astype(np.float32)
+    part = (part - _blur(part, 6)) * np.outer(np.hanning(h), np.hanning(w)).astype(np.float32)
+    y, x = np.arange(h), np.arange(w)
+
+    def force(a, b):
+        return abs(np.exp(-2j * np.pi * b * y) @ (part @ np.exp(-2j * np.pi * a * x)))
+    # Both waves of a square screen follow from one: look for the pair that is strongest together.
+    (a, b), (c, d) = waves
+    turn = 1 if a * d - b * c > 0 else -1
+    pair = lambda a, b: force(a, b) + force(-turn * b, turn * a)
+    square = np.hypot(c + turn * b, d - turn * a) < .04 * np.hypot(a, b) + 1 / 128
+    if square:
+        a, b = (a + turn * d) / 2, (b - turn * c) / 2
+    ask = pair if square else force
+
+    def climb(a, b, ask):
+        step = 1 / 256
+        while step > 2e-5:
+            spots = [(a + i * step, b + j * step) for i in (-1, 0, 1) for j in (-1, 0, 1)]
+            best = spots[int(np.argmax([ask(*s) for s in spots]))]
+            if best == spots[4]:
+                step /= 2.5
+            a, b = best
+        return a, b
+    a, b = climb(a, b, ask)
+    return [(a, b), (-turn * b, turn * a)] if square else [(a, b), climb(c, d, force)]
+
+
+def _fitted(waves, tiles, c, soft):
+    """Strength, softness and copier contrast that turn the old picture's tones into its pixels."""
+    low, high = np.percentile(np.stack(tiles), (1, 99))
+    period = 1 / np.hypot(*waves[c][0])
+    n = tiles[0].shape[0]
+    use = []
+    for t in tiles:
+        x = np.clip((t - low) / max(high - low, 8), 0, 1)
+        if .15 < x.mean() < .85:
+            use.append((x, _blur(x, max(2., .9 * period))))
+    if not use:
+        return Dots(waves, 1., soft)
+    use = use[:: max(1, len(use) // 5)][:6]
+    edges, box, inner = np.linspace(-.05, 1.05, 12), (0, 0, n, n), slice(12, n - 12)
+    count = lambda x: np.cumsum(np.histogram(np.clip(x[inner, inner], 0, 1), edges)[0]) / (n - 24) ** 2
+    levels, best = np.linspace(0, 1, 9), None
+    flats = [Dots(waves).hard(np.full((48, 48), v, np.float32), (0, 0, 48, 48), c) for v in levels]
+    for contrast in (0, 5, 8, 12):
+        for more in (1., 1.4, 1.8) if contrast else (1.,):
+            for amount in ((.4, .7, 1.) if not contrast else (1.,)):
+                dots = Dots(waves, amount, soft * more, contrast)
+                show = lambda hard, tone: dots.curve(_blur(tone, dots.soft) * (1 - amount) +
+                                                     amount * _blur(hard, dots.soft))
+                means = np.array([show(h, np.full_like(h, v))[8:-8, 8:-8].mean() for h, v in zip(flats, levels)])
+                cost = .012 * (contrast > 0)
+                for x, mean in use:
+                    tone = np.interp(mean, np.maximum.accumulate(means), levels).astype(np.float32)
+                    cost += np.abs(count(show(dots.hard(tone, box, c), tone)) - count(x)).mean() / len(use)
+                if best is None or cost < best[0]:
+                    best = cost, dots
+    return best[1]
 
 
 def _peaks(power, fx, fy, radius):
@@ -322,6 +415,9 @@ class Look:
         raw, grey = self.camera.raw, np.outer(np.ones(3, np.float32), LUMA)
         have, seen = (np.linalg.norm(m - grey @ m) for m in (raw.mix, self.camera.noise.mix))
         k = min(1., seen / max(have, 1e-6))
+        # What coarse compression swallows needs no making up for beyond this
+        most = 1.6 * np.interp(raw.level, self.camera.noise.level, self.camera.noise.strength)
+        raw = dataclasses.replace(raw, strength=np.minimum(raw.strength, most))
         return dataclasses.replace(raw, mix=grey @ raw.mix + k * (raw.mix - grey @ raw.mix))
 
     def moved(self, image, quad, holes):
@@ -371,6 +467,11 @@ def softness(image):
     return float(np.sqrt(np.clip(np.percentile(s, 60), .09, 9)))
 
 
+def _flat(image):
+    """The share of pixels that equal the next ones exactly, as only drawn pages have."""
+    return float(((image[1:, 1:] == image[:-1, 1:]) & (image[1:, 1:] == image[1:, :-1])).all(2).mean())
+
+
 def study(image, quad, spot=None, old=True, holes=None):
     """Measure the page around a picture. `spot` is what `place.outline` found; `old` tells
     whether a printed picture is there now."""
@@ -382,7 +483,8 @@ def study(image, quad, spot=None, old=True, holes=None):
     cam = camera.study(crop)
     sheet = paper(image, spot["quad"] if spot else quad, holes)
     soft = spot["soft"] if spot else softness(crop)
-    clean = cam.noise is None and (soft is None or soft < SHARP)
+    digital = cam.noise is None and cam.jpeg is None and _flat(crop) > .5
+    clean = digital or cam.noise is None and (soft is None or soft < SHARP)
     soft = .7 if soft is None else soft
     small = cv2.resize(image, None, fx=(k := min(1., 700 / max(image.shape[:2]))), fy=k,
                        interpolation=cv2.INTER_AREA).astype(np.float32)
@@ -393,6 +495,12 @@ def study(image, quad, spot=None, old=True, holes=None):
     if neutral and not clean:
         grey, white, black = 1., np.full(3, white @ LUMA), np.full(3, black @ LUMA)
     dots = find_dots(image, q, float(soft)) if old and not clean else None
+    if dots:                                   # The dots themselves show the ink
+        x0, y0, x1, y1 = _grow(bounds(q), -4, image.shape)
+        seen = image[y0:y1:2, x0:x1:2].reshape(-1, 3).astype(np.float32)
+        ink = np.percentile(seen, 2, axis=0) + (cam.noise.strength.mean() if cam.noise else 0)
+        if ink @ LUMA < black @ LUMA:
+            black = np.full(3, ink @ LUMA) if neutral else ink
     return Look(clean, sheet, np.float32(white), np.float32(black), grey, neutral, float(soft), cam,
                 (box[0], box[1]), dots)
 
@@ -474,15 +582,17 @@ def _inks(image, crop, corner, small, q, sheet, old, cam):
                 white = np.full(3, np.clip(max(high.max(), white @ LUMA), 0, 255), np.float32)
                 black = np.minimum(black, low) * .6
             else:
-                # A picture's lightest spot is seldom far from white: a worn print falls short.
-                share = float((high / np.maximum(white, 1)).max())
-                worn = np.clip((share - .6) / .15, 0, 1) * np.clip((.95 - share) / .05, 0, 1)
-                white = white * (1 - worn + worn * np.clip(share / .97, .8, 1))
+                # Bare paper inside the picture proves that it was printed on this paper. Without
+                # that, its whites may well be more neutral, so tint less.
+                share = high / np.maximum(white, 1)
+                sure = np.clip((share.min() - .88) / .08, 0, 1)
+                even = np.full(3, white @ LUMA, np.float32)
+                white = white + (even - white) * .5 * (1 - sure)
                 ink = black @ LUMA
                 if low < ink:
                     black = black * max(low, 1) / max(ink, 1)
                 elif low < ink + 45:
-                    black = black + (low - ink) * .5
+                    black = black + (low - ink) * .25
             tones = np.percentile(_odd(seen, tint), 98)
             busy = np.ptp(np.percentile(seen @ LUMA, (5, 95))) > 40
             if busy:                           # A flat old picture tells nothing about the inks
@@ -576,8 +686,8 @@ def printed(look, art, edit, shape, box, radius=0., oval=False):
         level = np.clip(np.float32(colour) / 255, 0, 1)
         if look.grey > .5:
             level = np.repeat((level @ LUMA)[..., None], 3, 2)
-        # Dots spread on paper, so tones print darker. Ink and paper mix as the scanner stores them.
-        level = look.dots.screen(np.power(level, 1.3), box, look.soft)
+        # Ink and paper mix as the scanner stores them.
+        level = look.dots.screen(level, box)
         colour = (look.black + (look.white - look.black) * np.clip(level, -.05, 1.1)) * light
         colour = colour.astype(np.float32)
     else:
@@ -587,7 +697,9 @@ def printed(look, art, edit, shape, box, radius=0., oval=False):
         mask = np.clip(d + .5, 0, 1)
         mask[np.abs(mask - np.round(mask)) < .02] = np.round(mask[np.abs(mask - np.round(mask)) < .02])
     else:
-        mask = rise(d, look.soft)
+        mask = rise(d, look.dots.soft if look.dots else look.soft)
+        if look.dots:                          # A copier sharpens the border as well
+            mask = look.dots.curve(mask).astype(np.float32)
     return colour, mask, cover, d
 
 

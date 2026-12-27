@@ -109,14 +109,14 @@ def box(x, y, w, h):
     return np.float32([[x, y], [x + w, y], [x + w, y + h], [x, y + h]])
 
 
-def newspaper(picture):
+def newspaper(picture, period=5.2, angle=45, soft=.9):
     """Greyscale, dots, grain, strong compression."""
     sheet = Sheet(1100, 1000, (206, 206, 206))
     sheet.text(70, 120, "Harbour Reopens", "playfairdisplay/PlayfairDisplay[wght].ttf", 84, (44,) * 3, 700)
     text(sheet, 70, 780, 5, 27, 40, (46,) * 3)
     grey = fit(picture, 760, 520) @ np.float32([.299, .587, .114]) / 255
-    sheet.base[190:710, 70:830] = (48 + (206 - 48) * screen(grey, 5.2, 45))[..., None]
-    shot = sheet.finish(.9, 5, 5)
+    sheet.base[190:710, 70:830] = (48 + (206 - 48) * screen(grey, period, angle))[..., None]
+    shot = sheet.finish(soft, 5, 5)
     shot.where = box(70, 190, 760, 520)
     shot = crooked(shot, -.7)
     shot.image = jpeg(cv2.cvtColor(cv2.cvtColor(shot.image, cv2.COLOR_RGB2GRAY), cv2.COLOR_GRAY2RGB), 72)
@@ -237,6 +237,40 @@ def tiny(picture):
     return shot
 
 
+def chart(turn=0):
+    """A drawn chart: solid bars, thin regular lines, flat colours."""
+    image = Image.new("RGB", (640, 400), (255, 255, 255))
+    d = ImageDraw.Draw(image)
+    for v in range(8, 640, 8):
+        d.line((v, 0, v, 400), fill=(226, 230, 236))
+    for v in range(8, 400, 8):
+        d.line((0, v, 640, v), fill=(226, 230, 236))
+    for i in range(9):
+        tall = [90, 160, 240, 200, 310, 280, 130, 350, 220][(i + turn) % 9]
+        d.rectangle((30 + i * 66, 390 - tall, 74 + i * 66, 390), fill=[(40, 110, 180), (230, 120, 40)][(i + turn) % 2])
+    return np.asarray(image)
+
+
+def report(picture):
+    """A clean digital page saved without loss, with a chart."""
+    return screenshot(picture)
+
+
+def copied(picture):
+    """A photocopy of a newspaper: angled dots, then harsh contrast."""
+    sheet = Sheet(1000, 1000, (246, 246, 246))
+    text(sheet, 80, 110, 4, 30, 46, (20,) * 3)
+    grey = fit(picture, 760, 500) @ np.float32([.299, .587, .114]) / 255
+    sheet.base[290:790, 80:840] = (24 + 222 * screen(grey, 5.8, 30))[..., None]
+    shot = sheet.finish(1.0, 0, 5)
+    x = cv2.cvtColor(shot.image, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255
+    x = 1 / (1 + np.exp(-(x - .5) * 11)) * 226 + 18
+    x = cv2.GaussianBlur(x, (0, 0), .5) + np.random.default_rng(3).normal(0, 3, x.shape)
+    shot.image = np.repeat(np.clip(x, 0, 255).astype(np.uint8)[..., None], 3, 2)
+    shot.where = box(80, 290, 760, 500)
+    return shot
+
+
 def huge(picture):
     """A finely scanned page with a very large picture."""
     paper = (240, 234, 220)
@@ -250,7 +284,9 @@ def huge(picture):
 
 
 SCENES = dict(newspaper=newspaper, magazine=magazine, matte=matte, poster=poster, blocky=blocky, dark=dark,
-              screenshot=screenshot, card=card, tiny=tiny, huge=huge)
+              screenshot=screenshot, card=card, tiny=tiny, huge=huge, report=report, copied=copied,
+              coarse=lambda p: newspaper(p, 8.4, 45), fine=lambda p: newspaper(p, 3.4, 45, .6),
+              moon=blocky, backdrop=matte, night=copied, nightnews=newspaper)
 
 
 def pair(name, old=None, new=None):
@@ -258,6 +294,18 @@ def pair(name, old=None, new=None):
     if name == "card":
         old = portrait(448, 568, 1) if old is None else old
         new = portrait(448, 568, 2, (170, 120, 60), (150, 60, 70), (206, 196, 180)) if new is None else new
+    if name == "report":
+        old, new = chart() if old is None else old, chart(1) if new is None else new
+    if name == "moon":                         # Nothing white in the old picture, much in the new one
+        old = scenes.morning(1020, 560) // 2 + 20 if old is None else old
+        new = scenes.dusk(1020, 560).astype(np.float32) if new is None else new
+        new = np.clip(255 - (255 - new) * .8 * (new.mean(2, keepdims=True) < 170), 0, 255).astype(np.uint8)
+        cv2.circle(new, (700, 120), 60, (255, 255, 252), -1, cv2.LINE_AA)
+    if name.startswith("night"):               # A dark new picture shows a bad edge best
+        new = scenes.dusk(1020, 560) // 5 if new is None else new
+    if name == "backdrop":
+        old = scenes.dusk(1020, 560) // 2 + 30 if old is None else old
+        new = portrait(1020, 560, 2, back=(222, 223, 225)) if new is None else new
     size = (2800, 1800) if name == "huge" else (1020, 560)
     old = scenes.dusk(*size) if old is None else old
     new = scenes.morning(*size) if new is None else new

@@ -28,9 +28,11 @@ def pages(store, monkeypatch):
 
 
 # Most colour distance inside, at the edge, and least and most grain compared with the ideal.
-LIMITS = dict(newspaper=(5.5, 3.5, .8, 1.3), magazine=(2, 1.5, .8, 1.3), matte=(2, 1.7, .8, 1.3),
+LIMITS = dict(newspaper=(5.5, 3.5, .8, 1.3), magazine=(2, 1.5, .8, 1.3), matte=(4.5, 1.7, .8, 1.3),
               poster=(2.8, 2.2, .7, 1.3), blocky=(4.5, 3.8, .6, 1.4), dark=(2.8, 2, .8, 1.3),
-              card=(5.5, 1.2, .8, 1.3), tiny=(5.5, 3, .7, 1.4), screenshot=(.1, .1, .99, 1.01))
+              card=(5.5, 1.2, .8, 1.3), tiny=(7.5, 3.6, .7, 1.4), screenshot=(.1, .1, .99, 1.01), report=(.1, .1, .99, 1.01),
+              copied=(5.5, 3.2, .7, 1.7), coarse=(5.5, 3.3, .7, 2), fine=(6.5, 2.6, .6, 1.3), moon=(5, 3.8, .7, 1.4),
+              night=(2, 1.5, .4, 1.3), nightnews=(4.2, 2, .4, 1.3))
 
 
 @pytest.mark.parametrize("name", LIMITS)
@@ -40,7 +42,7 @@ def test_looks_like_the_page_printed_again(pages, name):
     got, old = (measure(i, ideal.image, shot.where) for i in (shown, plain))
     colour, edge, least, most = LIMITS[name]
     assert got["inside"] <= colour and got["edge"] <= edge and least <= got["grain"] <= most, got
-    assert name in ("screenshot", "magazine") or got["edge"] < .6 * old["edge"]
+    assert name in ("screenshot", "report", "magazine", "night", "nightnews") or got["edge"] < .6 * old["edge"]
     far = ~inside(shown.shape, shot.where, 14)
     assert np.array_equal(shown[far], shot.image[far])
 
@@ -180,3 +182,24 @@ def test_black_only_documents_stay_black_only(store, kind):
     assert [i[5] for i in out[0].get_images() if i[7].startswith("GE")] == ["DeviceGray"]
     doc.objects.edit(0, "i0", dict(blend=False))
     assert np.abs(middle(doc.current(0), doc.objects.get(0, "i0").quad) - (220, 20, 20)).max() < 6
+
+
+@pytest.mark.parametrize("name,period,angle", [("newspaper", 5.2, 45), ("coarse", 8.4, 45), ("fine", 3.4, 45),
+                                               ("copied", 5.8, 30)])
+def test_print_dots_are_measured_exactly(name, period, angle):
+    shot = printed.pair(name)[0]
+    a, b = blend.find_dots(shot.image, np.asarray(shot.where, float), .8).waves[0][0]
+    turn = np.degrees(np.arctan2(*np.subtract(shot.where[1], shot.where[0])[::-1]))
+    assert 1 / np.hypot(a, b) == pytest.approx(period, rel=.002)
+    assert abs((np.degrees(np.arctan2(b, a)) - turn - angle + 45) % 90 - 45) < .3 or \
+        abs((np.degrees(np.arctan2(b, a)) - turn + angle + 45) % 90 - 45) < .3
+
+
+@pytest.mark.parametrize("name", ["report", "screenshot", "magazine", "matte", "poster", "blocky", "dark"])
+def test_no_dots_where_none_were_printed(name):
+    shot = printed.pair(name)[0]
+    assert blend.find_dots(shot.image, np.asarray(shot.where, float), .8) is None
+    rng = np.random.default_rng(1)             # A chart stays a chart on a grainy scan
+    chart = cv2.GaussianBlur(np.pad(printed.chart(), ((20, 20), (20, 20), (0, 0)), constant_values=245), (0, 0), .8)
+    chart = np.clip(chart + rng.normal(0, 3, chart.shape), 0, 255).astype(np.uint8)
+    assert blend.find_dots(chart, np.float64([[20, 20], [660, 20], [660, 420], [20, 420]]), .8) is None

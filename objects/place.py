@@ -160,6 +160,30 @@ def _rim(sides, edges, floor):
     return best
 
 
+def _steps_at(view, quad):
+    """Whether an upright box lies exactly on a change of colour along at least three sides."""
+    box = np.round(quad + .5).astype(int)
+    if np.abs(quad + .5 - box).max() > .05 or (box[0] != (box[3][0], box[1][1])).any():
+        return False
+    (x0, y0), (x1, y1) = box[0], box[2]
+    pairs = [(view[y0 - 1, x0:x1], view[y0, x0:x1]), (view[y1, x0:x1], view[y1 - 1, x0:x1]),
+             (view[y0:y1, x0 - 1], view[y0:y1, x0]), (view[y0:y1, x1], view[y0:y1, x1 - 1])]
+    return sum((np.abs(a - b).max(1) > .4).mean() > .8 and np.ptp(a, 0).max() < 1 for a, b in pairs) >= 3
+
+
+def _line_inside(view, inner, wide):
+    """Whether a supposed rim is only the margin before the first line of a chart or table."""
+    if inner is None:
+        return False
+    d = depth(inner + .5, 0, False, (0, 0, view.shape[1], view.shape[0]))
+    out, into = (d < -1.2) & (d > 1 - wide), (d > 3) & (d < 5 + wide)
+    if min(out.sum(), into.sum()) < 20:
+        return False
+    a, b = view[out], view[into]
+    return bool(np.abs(np.median(a, 0) - np.median(b, 0)).max() < 1.5 and
+                (np.abs(b - np.median(a, 0)).max(1) < 2).mean() > .5)
+
+
 def outline(image, quad, loose=False):
     """Measure the picture inside `quad`: dict(quad, inner, radius, oval, soft), or None.
 
@@ -212,7 +236,11 @@ def outline(image, quad, loose=False):
         depth = float(rim[1])
         inner = _crossing([e["line"] if e else (lines[i][0] - _outward(q, i) * depth, lines[i][1])
                            for i, e in enumerate(inside)])
+        if _line_inside(view, inner, depth):
+            rim, inner, depth = None, None, 0.
     soft = np.median([e["soft"] for e in (inside if rim else chosen) if e])
+    if not loose and not rim and grain == 0 and _steps_at(view, q):
+        found, soft = q, .41                   # Drawn pages have exact edges, however faint
     inside = _corner(view, inner, floor, size - 2 * depth) if rim else 0.
     radius = _corner(view, found, floor, size)
     if rim and abs(radius - inside - depth) > max(3, .5 * depth):
@@ -246,7 +274,20 @@ def _corner(view, quad, floor, size):
         np.median(straight, 0)
     best = int(score.argmax())
     sure = arcs[:, best] > np.maximum(floor * .5, 1.8 * straight[:, best])
-    return float(radii[best]) if sure.sum() >= 3 else 0.
+    if sure.sum() < 3:
+        return 0.
+    # Outside the arc there must be paper, not more of the picture.
+    r, paper = radii[best], 0
+    for i in range(4):
+        u, v = quad[i - 1] - quad[i], quad[(i + 1) % 4] - quad[i]
+        u, v = u / np.hypot(*u), v / np.hypot(*v)
+        spots = [quad[i] + 1.3 * r * a - k * b for a, b, k in ((u, v, 2.5), (v, u, 2.5), (u, v, 3))]
+        spots = np.float32(spots + [quad[i] + k * r * (u + v) for k in (.1, .14, .18, .4, .5, .6)])
+        seen = cv2.remap(soft, spots[None, :, 0], spots[None, :, 1], cv2.INTER_LINEAR,
+                         borderMode=cv2.BORDER_REPLICATE)[0].reshape(3, 3, -1)
+        out, wedge, inside = np.median(seen, 1)
+        paper += np.abs(wedge - out).max() < .5 * np.abs(inside - out).max() + 1
+    return float(r) if paper >= 3 else 0.
 
 
 def _oval(view, quad, floor):
