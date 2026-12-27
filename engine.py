@@ -60,12 +60,16 @@ def open_pdf(data, number):
 def scan(page):
     """Visible glyphs by paint sequence. Letters that share one glyph count once, as does text that
     is filled and then outlined."""
-    found, last = [], None
+    found, filled, last = [], [], None
     for s in page.get_texttrace():
-        if not (last and s["type"] == 1 and last["type"] == 0 and s["chars"] == last["chars"]):
-            found += [c + (s["font"], s["size"], s["color"], s["type"], s["dir"], s["opacity"])
-                      for c in s["chars"] if c[1] >= 0]
-        last = s
+        if s["type"] == 0:
+            filled = filled + [s["chars"]] if last == 0 else [s["chars"]]
+        last = s["type"]
+        if last == 1 and s["chars"] in filled:
+            filled = filled[filled.index(s["chars"]) + 1:]
+            continue
+        found += [c + (s["font"], s["size"], s["color"], s["type"], s["dir"], s["opacity"])
+                  for c in s["chars"] if c[1] >= 0]
     return found
 
 
@@ -111,7 +115,11 @@ def cmap(stream):
             c = block[0]
             if c == "<":
                 end = block.find(">")
-                item = bytes.fromhex("".join(block[1:end].split()).ljust(2, "0"))
+                digits = "".join(block[1:end].split())
+                if len(digits) == 5:           # Some programs write a character beyond FFFF as it is
+                    item = chr(int(digits, 16)).encode("utf-16-be")
+                else:
+                    item = bytes.fromhex(digits + "0" * (len(digits) % 2))
                 (out if group is None else group).append(item)
                 block = block[end+1:]
                 continue
@@ -1433,7 +1441,10 @@ class Edit:
         for a, b in zip(block, block[1:]):
             ends = a.regions[-1].text[-1] in ".!?:" and not b.regions[0].text[0].islower()
             free = wide - a.x1 + a.x0 if ragged else edge - a.x1
-            if self.natural(a) + self.first(b) < free - tol or ends and a.x1 < edge - 2 * p.em:
+            fits = self.natural(a) + self.first(b) < free - tol
+            if fits and not full and b.regions[0].text[0].islower():
+                return [], 0                   # Lines that were broken by hand, not wrapped
+            if fits or ends and a.x1 < edge - 2 * p.em:
                 parts.append([])               # The next word would have fitted, so this line ended
             parts[-1].append(b)
         part = next(q for q in parts if p in q)
@@ -2254,8 +2265,8 @@ def verify(data, number, result, edit, writer, old, page):
             require(k < len(new), bad)
             c, own = new[k], face is s.face
             x, y = u*s.d[0] + s.v*s.n[0], u*s.d[1] + s.v*s.n[1]
-            require(abs(c[2][0] - x) < slack and abs(c[2][1] - y) < slack and c[8] == like[8] and c[9] == like[9]
-                    and (not text.strip() or c[1] > 0) and (not own or c[4:7] == like[4:7]), bad)
+            require(abs(c[2][0] - x) < slack and abs(c[2][1] - y) < slack and alike(c[8:10], like[8:10])
+                    and (not text.strip() or c[1] > 0) and (not own or alike(c[4:7], like[4:7])), bad)
             if g:
                 require(c[:2] == g.trace[:2], bad)
             elif not own and not isinstance(face, Stand) or own and text.strip():
@@ -2288,8 +2299,18 @@ def verify(data, number, result, edit, writer, old, page):
 
 def same(a, b):
     """Compare glyphs, allowing only for rounding in stored positions."""
-    return a[:2] == b[:2] and a[4:] == b[4:] and all(
+    return a[:2] == b[:2] and alike(a[4:], b[4:]) and all(
         abs(x - y) < .03 for x, y in zip((*a[2], *a[3]), (*b[2], *b[3])))
+
+
+def alike(a, b):
+    """Compare fonts, sizes, colours and directions. Writing a number like 26/255 again can change
+    its last digit, which is no change of the text."""
+    if isinstance(a, (tuple, list)) and isinstance(b, (tuple, list)):
+        return len(a) == len(b) and all(map(alike, a, b))
+    if isinstance(a, float) and isinstance(b, float):
+        return abs(a - b) <= 1e-5 * max(1, abs(a))
+    return a == b
 
 
 def clash(before, page, edit, scale):

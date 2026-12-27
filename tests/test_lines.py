@@ -8,6 +8,7 @@ import pytest
 
 import service
 from engine import MissingLetters, index, open_pdf
+from ocr.catalog import BUNDLED
 from ocr.documents import Document
 from ocr.export import export
 from ocr.standin import kerns
@@ -350,7 +351,6 @@ def test_a_lookalike_is_fitted_to_its_neighbours():
 
 
 def _file(folder):
-    from ocr.catalog import BUNDLED
     return next(p.name for p in sorted((BUNDLED / folder).glob("*.ttf")) if "Italic" not in p.name)
 
 
@@ -417,3 +417,31 @@ def test_letters_that_are_drawings(store):
     start = drawn("abcdef")
     assert store.create(start, "drawn.pdf").page(0)["mode"] == "exact"
     alike(service.edit(start, 0, spans(start)[0]["id"], "fadedface", kerns=kerns), drawn("fadedface"), share=0)
+
+
+@pytest.mark.parametrize("kind", ["plain", "subset"])
+def test_colours_that_are_no_round_numbers(kind):
+    """26/255 is written back with fewer digits. Untouched lines still count as untouched."""
+    def made(words):
+        doc = pdf.open()
+        page = doc.new_page(width=480, height=360)
+        page.draw_rect(page.rect, color=None, fill=(247 / 255, 243 / 255, 1))
+        page.insert_font(fontname="F0", fontfile=str(BUNDLED / SERIF))
+        for k, line in enumerate(("Dear friends,", words, "and members may bring a guest.", "With kind regards")):
+            page.insert_text((50, 80 + 30.3 * k), line, fontname="F0", fontsize=17, color=(26 / 255, 31 / 255, 67 / 255))
+        if kind == "subset":
+            doc.subset_fonts()
+        return doc.tobytes(garbage=3, deflate=True)
+    line = "the club will meet again in April"
+    start = made(line)
+    span = next(s for s in spans(start) if s["text"] == line)
+    for word in ("March", "September", "May"):
+        new = line.replace("April", word)
+        alike(Document.set_exact(start, 0, span["id"], new, True)[0], made(new), share=.005)
+
+
+def test_characters_beyond_ffff_in_a_character_map():
+    class Stream:
+        get_data = staticmethod(lambda: b"1 beginbfrange <0001> <0002> <1d538> endbfrange 1 beginbfchar <0005> <0041> endbfchar")
+    from engine import cmap
+    assert cmap(Stream)[0] == {b"\0\1": "\U0001d538", b"\0\2": "\U0001d539", b"\0\5": "A"}
