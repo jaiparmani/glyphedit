@@ -80,7 +80,7 @@ def halo(image, mask, avoid):
     signs = [cv2.blur(np.abs(grey - cv2.blur(grey, (3, 3))), (5, 5)),
              np.abs(cv2.blur(away - grey[..., None], (5, 5))).max(2)]
     odd, usual_ripple = np.zeros(mask.shape, bool), np.percentile(signs[0][beyond], 50)
-    pattern = .3 * float(np.percentile(np.abs(cv2.blur(grey, (3, 3)))[beyond], 80))     # Hides weak stains
+    pattern = .5 * float(np.percentile(np.abs(cv2.blur(grey, (3, 3)))[beyond], 80))     # Hides weak stains
     for sign, reach in zip(signs, (17, 35)):
         usual = np.percentile(sign[beyond], (50, 97))
         odd |= (sign > max(usual[1], 1.15 * usual[0], pattern) + .15) & (cv2.dilate(ink, square(reach)) > 0)
@@ -190,7 +190,13 @@ class TextureInpainter:
         clean = self._clean(source, hole, blocked, grid, corner)
         sigma = float(np.clip(3 * depth, 12, 64))
         # Ripples beside the ink average out, so those pixels still tell the light, with less say.
-        trust = np.where(blocked, 0, np.where(clean, 1, .25)).astype(np.float32)
+        # Where the picture itself is far stronger than ripples, they are as good as any.
+        grey = source @ GREY
+        pattern = np.abs(cv2.GaussianBlur(grey, (0, 0), 1.5) - cv2.blur(grey, (25, 25)))
+        away = cv2.erode(clean.astype(np.uint8), np.ones((25, 25), np.uint8)) > 0
+        pattern = float(np.percentile(pattern[away], 80)) if away.sum() > 100 else 0
+        dirty = float(np.clip(.25 + (pattern - 5) / 12, .25, 1))
+        trust = np.where(blocked, 0, np.where(clean, 1, dirty)).astype(np.float32)
         base = self._smooth(source, trust, sigma)
         detail = source - base
         if clean.sum() < 50:
@@ -217,11 +223,11 @@ class TextureInpainter:
         coarse = cv2.GaussianBlur(feature[..., 0], (0, 0), 1.5)[clean]
         if np.percentile(np.abs(coarse), 80) > max(1.6 * spread, 6 * jump):
             grid = 1
-        shifts = self._shifts(feature, hole, blocked, clean, depth, grid, spread)
+        shifts = self._shifts(feature, hole, trust, clean, depth, grid, spread)
         # Areas should be as rough as what surrounds them, neither smoother nor busier.
         busy = [np.abs(feature[..., 0] - cv2.GaussianBlur(feature[..., 0], (0, 0), 1.5)), np.abs(feature[..., 0])]
         busy = self._smooth(np.dstack(busy), trust == 1, max(4, .5 * depth))
-        field, g, strain = self._assign(feature, np.log(busy + .3 * spread), hole, blocked, clean, depth, shifts, spread)
+        field, g, strain = self._assign(feature, np.log(busy + .3 * spread), hole, trust, clean, depth, shifts, spread)
         level = self._level(detail, full, hole, trust, clean, shifts, field, g)
         big = lambda m: np.repeat(np.repeat(m, g, 0), g, 1)[:h, :w]
         # Grain hides a clean cut. A strong pattern does not, so there the areas fade into each other.
@@ -568,7 +574,7 @@ class TextureInpainter:
                 return clean
         return ~blocked
 
-    def _shifts(self, feature, hole, blocked, clean, depth, grid, noise):
+    def _shifts(self, feature, hole, trust, clean, depth, grid, noise):
         """Shifts under which the surroundings of the hole look like themselves."""
         h, w = hole.shape
         s = 1
@@ -577,9 +583,9 @@ class TextureInpainter:
         size = int(np.clip(3 * depth / s, 16, 40)) // 2 * 2
         small = lambda m: cv2.resize(m.astype(np.float32), (w // s, h // s), interpolation=cv2.INTER_AREA) \
             if s > 1 else m.astype(np.float32)
-        grey, gap, trust = small(feature[..., 0]), small(hole), small(~blocked)
+        grey, gap, known = small(feature[..., 0]), small(hole), small(trust > 0)
         dirty = 1 - small(clean)
-        trust = np.where(trust > .9, .3 + .7 * (1 - dirty), 0).astype(np.float32)
+        near, trust = trust, np.where(known > .9, small(trust), 0).astype(np.float32)
         H, W = grey.shape
         size = min(size, H, W)
         lattice = max(1, grid // s)
@@ -592,7 +598,7 @@ class TextureInpainter:
             spots = [spots[i] for i in np.linspace(0, len(spots) - 1, most).astype(int)]
         reach = 5 * size
         far = int(np.ceil((2 * depth + 6) / 8)) * 8
-        near, foul = np.where(blocked, 0, np.where(clean, 1, .3)).astype(np.float32), (~clean).astype(np.float32)
+        foul = (~clean).astype(np.float32)
 
         def look(spot):
             y, x = spot
@@ -669,7 +675,7 @@ class TextureInpainter:
         fine = (grey - cv2.blur(grey, (3, 3)))[clean] * 1.06
         return max(.3, 1.4826 * float(np.median(np.abs(fine))))
 
-    def _assign(self, feature, busy, hole, blocked, clean, depth, shifts, spread):
+    def _assign(self, feature, busy, hole, trust, clean, depth, shifts, spread):
         """Give each pixel the shift that suits its surroundings and its neighbours best."""
         h, w = hole.shape
         g = 1 if depth < 2.5 else 2
@@ -691,8 +697,7 @@ class TextureInpainter:
         gap = full[box]
         now = soft[::g, ::g][box].copy()
         H, W = gap.shape
-        trust = np.where(blocked, 0, np.where(clean, 1, .3)).astype(np.float32)
-        trust = (trust[::g, ::g] * (whole(blocked, cv2.dilate)[::g, ::g] == 0))[box]
+        trust = (trust[::g, ::g] * (whole(trust == 0, cv2.dilate)[::g, ::g] == 0))[box]
         cells = np.nonzero(gap)
         noise = 2 * spread ** 2 + .1
         choice = np.arange(len(shifts))
