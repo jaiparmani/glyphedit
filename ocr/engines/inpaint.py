@@ -17,6 +17,14 @@ def wide_blur(image, sigma):
     return cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
 
 
+def _along(image, sigma, upright=False):
+    """Blur along rows, or columns. Three running means cost the same at any width."""
+    n = 2 * int(round(sigma)) + 1
+    for _ in range(3):
+        image = cv2.blur(image, (1, n) if upright else (n, 1), borderType=cv2.BORDER_CONSTANT)
+    return image
+
+
 def _relax(value, right, pull, area):
     """One multigrid round for: neighbours are equal, cells with a pull follow it."""
     cross = np.float32([[0, 1, 0], [1, 0, 1], [0, 1, 0]])
@@ -180,7 +188,7 @@ class TextureInpainter:
             hole.astype(np.uint8), 1, 1, 1, 1, cv2.BORDER_CONSTANT), cv2.DIST_L2, 3).max())
         grid, corner, jump = self._grid(source, blocked)
         clean = self._clean(source, hole, blocked, grid, corner)
-        sigma = float(np.clip(1.2 * depth, 6, 48))
+        sigma = float(np.clip(3 * depth, 12, 64))
         # Ripples beside the ink average out, so those pixels still tell the light, with less say.
         trust = np.where(blocked, 0, np.where(clean, 1, .25)).astype(np.float32)
         base = self._smooth(source, trust, sigma)
@@ -431,11 +439,12 @@ class TextureInpainter:
             m[:, 2] += size / 2 - w / 2, size / 2 - h / 2
             field, weight = (cv2.warpAffine(v, m, (size, size)) for v in (field, weight))
         flip = level and upright
+        across = (1, 5) if flip else (5, 1)
+        field, weight = (cv2.GaussianBlur(v, across[::-1], .7, borderType=cv2.BORDER_CONSTANT) for v in (field, weight))
         out, sure = np.zeros_like(field), np.zeros(weight.shape, np.float32)
         sigma = 3.
         while sigma < 6 * depth + 12:
-            blur = lambda v: cv2.GaussianBlur(v, (0, 0), sigmaX=.7 if flip else sigma, sigmaY=sigma if flip else .7,
-                                              borderType=cv2.BORDER_CONSTANT)
+            blur = lambda v: _along(v, sigma, flip)
             seen = blur(weight)
             share = np.clip(seen * 2.5, 0, 1) * (1 - sure)
             out += blur(field) * (share / np.maximum(seen, 1e-3))[..., None]
@@ -449,7 +458,7 @@ class TextureInpainter:
         out, sure = np.zeros_like(strip), np.zeros(weight.shape, np.float32)
         sigma = 4.
         while True:
-            blur = lambda m: cv2.GaussianBlur(m, (0, 0), sigmaX=sigma, sigmaY=.01, borderType=cv2.BORDER_CONSTANT)
+            blur = lambda m: _along(m, sigma)
             seen = blur(weight)
             share = np.clip(seen * 3, 0, 1) * (1 - sure)
             out += blur(strip * weight[..., None]) * (share / np.maximum(seen, 1e-6))[..., None]
@@ -551,6 +560,8 @@ class TextureInpainter:
         if len(spots) > most:
             spots = [spots[i] for i in np.linspace(0, len(spots) - 1, most).astype(int)]
         reach = 5 * size
+        far = int(np.ceil((2 * depth + 6) / 8)) * 8
+        near, foul = np.where(blocked, 0, np.where(clean, 1, .3)).astype(np.float32), (~clean).astype(np.float32)
 
         def look(spot):
             y, x = spot
@@ -571,7 +582,16 @@ class TextureInpainter:
                 cost += cv2.matchTemplate(soil, known, cv2.TM_CCORR) / total * 2 * noise ** 2
             cost = cost / (2 * noise ** 2 + .1) + np.where(bad > .6, np.inf, 1.5 * bad)
             cost = cost[::lattice, ::lattice]
-            found = []
+            found, edge = [], []
+            # Along an edge or a stripe the surroundings go on unchanged.
+            solid = cv2.erode((known > .2).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+            if lattice == 1 and solid.sum() > 20:
+                gx, gy = cv2.Sobel(want, cv2.CV_32F, 1, 0)[solid], cv2.Sobel(want, cv2.CV_32F, 0, 1)[solid]
+                xx, yy, xy = float(gx @ gx), float(gy @ gy), float(gx @ gy)
+                if np.hypot(xx - yy, 2 * xy) > .6 * (xx + yy) and xx + yy > 40 * noise ** 2 * solid.sum():
+                    turn = .5 * np.arctan2(2 * xy, xx - yy) + np.pi / 2
+                    edge = [(round(k * far * np.sin(turn)), round(k * far * np.cos(turn)))
+                            for k in (-2, -1.4, -1, 1, 1.4, 2)]
             for _ in range(5):
                 k = int(cost.argmin())
                 a, b = divmod(k, cost.shape[1])
@@ -580,17 +600,34 @@ class TextureInpainter:
                 found.append(((y0 + a * lattice - y) * s, (x0 + b * lattice - x) * s))
                 r = max(1, 4 // lattice)
                 cost[max(0, a - r):a + r + 1, max(0, b - r):b + r + 1] = np.inf
-            return found
+            if s > 1:
+                found = [exact(spot, move) for move in found[:3]] + found[3:]
+            return found + edge
+
+        def exact(spot, move):
+            """The best shift nearby, on the full picture."""
+            y, x = spot[0] * s, spot[1] * s
+            cut = slice(y, y + size * s), slice(x, x + size * s)
+            b, a = np.clip(y + move[0], s, h - size * s - s), np.clip(x + move[1], s, w - size * s - s)
+            if a < s or b < s:
+                return move
+            known = near[cut]
+            area = feature[b - s:b + size * s + s, a - s:a + size * s + s, 0]
+            cost = (cv2.matchTemplate(area * area, known, cv2.TM_CCORR)
+                    - 2 * cv2.matchTemplate(area, feature[cut][..., 0] * known, cv2.TM_CCORR))
+            cost += cv2.matchTemplate(foul[b - s:b + size * s + s, a - s:a + size * s + s], known,
+                                      cv2.TM_CCORR) * 2 * noise ** 2
+            py, px = divmod(int(cost.argmin()), cost.shape[1])
+            return int(b - s + py - y), int(a - s + px - x)
 
         if sys.platform == "emscripten" or len(spots) < 4:      # Browsers give Python one thread
             found = [look(spot) for spot in spots]
         else:
             with ThreadPoolExecutor(4) as pool:
                 found = list(pool.map(look, spots))
-        every = list(dict.fromkeys(shift for rank in range(5) for part in found
+        every = list(dict.fromkeys(shift for rank in range(11) for part in found
                                    for shift in part[rank:rank + 1] if shift != (0, 0)))
         # Simple moves in case the search saw too little.
-        far = int(np.ceil((2 * depth + 6) / 8)) * 8
         for k in (1, 2, 3, 5, 8, 13, 21):
             every += [(0, k * far), (0, -k * far)] * (k * far < w) + [(k * far, 0), (-k * far, 0)] * (k * far < h)
         return np.array(list(dict.fromkeys(every)))
@@ -612,25 +649,33 @@ class TextureInpainter:
         # A cell is usable when all its pixels are, and needs filling when any is missing.
         whole = lambda m, op: op(m.astype(np.uint8), block, anchor=(0, 0),
                                  borderType=cv2.BORDER_CONSTANT, borderValue=int(op is cv2.erode))
-        gap = whole(hole, cv2.dilate)[::g, ::g] > 0
+        full = whole(hole, cv2.dilate)[::g, ::g] > 0
         usable = whole(clean, cv2.erode).astype(np.float32)
-        now = soft[::g, ::g].copy()
+        sigma = max(1.5, .6 * depth / g)
+        # Only the part around the hole is compared, but pixels come from everywhere.
+        ys, xs = np.flatnonzero(full.any(1)), np.flatnonzero(full.any(0))
+        rim = int(3 * sigma)
+        box = slice(max(0, ys[0] - rim), ys[-1] + rim + 1), slice(max(0, xs[0] - rim), xs[-1] + rim + 1)
+        top, left = box[0].start * g, box[1].start * g
+        gap = full[box]
+        now = soft[::g, ::g][box].copy()
         H, W = gap.shape
         trust = np.where(blocked, 0, np.where(clean, 1, .3)).astype(np.float32)
-        trust = trust[::g, ::g] * (whole(blocked, cv2.dilate)[::g, ::g] == 0)
-        sigma = max(1.5, .6 * depth / g)
+        trust = (trust[::g, ::g] * (whole(blocked, cv2.dilate)[::g, ::g] == 0))[box]
         cells = np.nonzero(gap)
         noise = 2 * spread ** 2 + .1
         choice = np.arange(len(shifts))
-        rough = busy[cells[0] * g, cells[1] * g]
+        rows, cols = cells[0] * g + top, cells[1] * g + left
+        rough = busy[rows, cols]
 
         def costs(choice, weight):
             near = cv2.GaussianBlur(weight, (0, 0), sigma) + 1e-4
             table = np.empty((len(choice), len(cells[0])), np.float32)
             for n, k in enumerate(choice):
                 dy, dx = (int(v) for v in shifts[k])
-                a, b = max(0, -(dy // g)) if dy < 0 else 0, min(H, (h - 1 - dy) // g + 1)
-                c, d = max(0, -(dx // g)) if dx < 0 else 0, min(W, (w - 1 - dx) // g + 1)
+                dy, dx = dy + top, dx + left
+                a, b = max(0, -(dy // g)), min(H, (h - 1 - dy) // g + 1)
+                c, d = max(0, -(dx // g)), min(W, (w - 1 - dx) // g + 1)
                 miss = np.full((H, W), 4., np.float32)
                 ok = np.zeros((H, W), np.float32)
                 if a < b and c < d:
@@ -638,7 +683,7 @@ class TextureInpainter:
                     away = now[a:b, c:d] - soft[pick]
                     away = cv2.transform(away * away, np.float32([[1, 1, 1]])) / noise
                     ok[a:b, c:d] = usable[pick]
-                    miss[a:b, c:d] = np.where(ok[a:b, c:d] > 0, np.minimum(away, 30), 4)
+                    miss[a:b, c:d] = np.where(ok[a:b, c:d] > 0, np.minimum(away, 150), 4)
                 table[n] = (cv2.GaussianBlur(miss * weight, (0, 0), sigma) / near)[cells]
                 table[n][ok[cells] == 0] = 1e6
                 y, x = np.clip(cells[0] * g + dy, 0, h - 1), np.clip(cells[1] * g + dx, 0, w - 1)
@@ -668,20 +713,20 @@ class TextureInpainter:
             best = np.argsort(keep, kind="stable")[np.searchsorted(np.sort(keep), best)] \
                 if np.isin(best, keep).all() else table[keep].argmin(0)
             move = shifts[choice[best]]
-            y = np.clip(cells[0] * g + move[:, 0], 0, h - 1)
-            x = np.clip(cells[1] * g + move[:, 1], 0, w - 1)
+            y = np.clip(rows + move[:, 0], 0, h - 1)
+            x = np.clip(cols + move[:, 1], 0, w - 1)
             now[..., :2][cells] = soft[y, x, :2]
             weight = trust.copy()
             weight[cells] = .35
             table = costs(choice, weight)
             best = settle(table, choice, 4)
-        field = np.zeros((H, W), np.int32)
-        field[cells] = choice[best]
+        field = np.zeros(full.shape, np.int32)
+        field[full] = choice[best]
         # The rim takes the shift of the nearest removed pixel.
-        _, zone = cv2.distanceTransformWithLabels((~gap).astype(np.uint8), cv2.DIST_L2, 5,
+        _, zone = cv2.distanceTransformWithLabels((~full).astype(np.uint8), cv2.DIST_L2, 5,
                                                   labelType=cv2.DIST_LABEL_PIXEL)
         names = np.zeros(int(zone.max()) + 1, np.int32)
-        names[zone[cells]] = field[cells]
+        names[zone[full]] = field[full]
         return names[zone], g
 
     @staticmethod
