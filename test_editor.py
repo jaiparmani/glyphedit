@@ -46,8 +46,12 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(page.get_text().strip(), "BAAB")
         self.assertEqual(doc.extract_font(doc[0].get_fonts()[0][0])[3],
                          updated.extract_font(page.get_fonts()[0][0])[3])
+        # The whole font is embedded, so its other letters can be used too.
+        self.assertEqual(regions(change(data, 0, target, "CAB"))[0]["text"], "CAB")
+        doc.subset_fonts()
+        cut = doc.tobytes()
         with self.assertRaisesRegex(ValueError, "verified font codes"):
-            change(data, 0, target, "CAB")
+            change(cut, 0, regions(cut)[0]["id"], "CAB")
 
     def test_shared_stream(self):
         doc = pdf.open()
@@ -73,19 +77,20 @@ class EditorTests(unittest.TestCase):
                 change(data, 0, target, value)
 
     def test_shifted_neighbor(self):
-        doc = pdf.open()
-        p = doc.new_page()
-        p.insert_text((40, 80), "One")
-        doc.update_stream(p.get_contents()[0],
-                          b"BT /helv 12 Tf 40 400 Td (One) Tj (Two) Tj ET")
-        data = doc.tobytes()
+        # Instructions that continue each other are one text, however the file cuts them.
+        data = self.write(b"BT /helv 12 Tf 40 700 Td (One) Tj (Two ) Tj 1 0 0 rg (Three) Tj "
+                          b"0 g 200 0 Td (Apart) Tj ET")
+        old = regions(data)
+        self.assertEqual([s["text"] for s in old], ["OneTwo", "Three", "Apart"])
+        for value in ("Ox", "Longer words"):
+            new = regions(change(data, 0, old[0]["id"], value))
+            self.assertEqual([s["text"] for s in new], [value, "Three", "Apart"])
+            # The next words of the line follow, a separate column stays.
+            self.assertAlmostEqual(new[1]["box"][0] - new[0]["box"][2],
+                                   old[1]["box"][0] - old[0]["box"][2], places=1)
+            self.assertAlmostEqual(new[2]["box"][0], old[2]["box"][0], places=2)
         with self.assertRaisesRegex(ValueError, "overlap"):
-            change(data, 0, regions(data)[0]["id"], "Longer")
-        # Text that follows on the same line keeps its place.
-        edited = change(data, 0, regions(data)[0]["id"], "Ox")
-        self.assertEqual([s["text"] for s in regions(edited)], ["Ox", "Two"])
-        for old, new in zip(regions(data)[1]["box"], regions(edited)[1]["box"]):
-            self.assertAlmostEqual(old, new, places=1)
+            change(data, 0, old[0]["id"], "Far too long for the space that is there")
 
     def write(self, content, rotation=0):
         doc = pdf.open()
