@@ -24,6 +24,7 @@ from ocr.catalog import catalog  # noqa: E402
 from ocr.engines import onnx  # noqa: E402
 
 DETECT = 1600                                  # Longest side in pixels when looking for text
+TILE = 640                                     # Seen at once, so that phones do not run out of memory
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 install(app)
@@ -51,7 +52,7 @@ class Reader:
     def advance(self, output=None, shape=None):
         """Give the last model's output; get the next (model, shape, input) or None when done."""
         if output is None:
-            self.work = onnx.steps(self.image, self.characters, DETECT)
+            self.work = onnx.steps(self.image, self.characters, DETECT, TILE)
             value = None
         else:
             value = np.asarray(output, np.float32).reshape(shape)

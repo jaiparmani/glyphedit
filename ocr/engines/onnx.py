@@ -12,11 +12,13 @@ import numpy as np
 
 from ..catalog import ROOT
 from ..interfaces import OcrLine
-from .lines import join, upright
+from .lines import settle, upright
 
 MODELS = Path(os.environ.get("GLYPHEDIT_MODELS", ROOT / "models"))
+HOSTED = os.environ.get("GLYPHEDIT_HOSTED") == "1"
 MEAN = np.float32([.485, .456, .406])
 SPREAD = np.float32([.229, .224, .225])
+EDGE = 96                                      # Overlap of tiles on each side, a multiple of 32
 THRESHOLD, KEEP, GROW = .3, .6, 1.5            # PaddleOCR's own pipeline settings
 
 
@@ -26,7 +28,37 @@ def normal(image):
     return np.ascontiguousarray(out.transpose(2, 0, 1)[None])
 
 
-def steps(image, characters, limit=4000):
+def blank(part):
+    """Whether a part of a page shows only paper, with its grain and compression noise."""
+    soft = cv2.GaussianBlur(cv2.cvtColor(part, cv2.COLOR_RGB2GRAY), (0, 0), 1.5)
+    # Leave out slow changes such as shadows, which are paper too.
+    flat = soft.astype(np.float32) - cv2.blur(soft, (65, 65))
+    return bool(np.ptp(np.percentile(flat, (.05, 99.95))) < 24)
+
+
+def detect(image, tile):
+    """Where the text is, 0..1 for each pixel. A generator like `steps`.
+
+    The memory detection needs grows with the area it sees at once: about 1 GB for 1600 px. With
+    `tile`, a large page is looked at in overlapping squares, and only their inner part is used.
+    """
+    h, w = image.shape[:2]
+    if not tile or max(h, w) <= tile:
+        return (yield "det", normal(image))[0, 0]
+    heat = np.zeros((h, w), np.float32)
+    starts = lambda n: [*range(0, max(1, n - tile), tile - 2 * EDGE), max(0, n - tile)]
+    for y in starts(h):
+        for x in starts(w):
+            part = image[y:y+tile, x:x+tile]
+            # Shown nothing but paper grain, the model finds text everywhere.
+            seen = np.zeros(part.shape[:2], np.float32) if blank(part) else \
+                (yield "det", normal(part))[0, 0]
+            top, left = EDGE if y else 0, EDGE if x else 0
+            heat[y+top:y+tile, x+left:x+tile] = seen[top:, left:]
+    return heat
+
+
+def steps(image, characters, limit=4000, tile=None):
     """Read a page. Text is detected at up to `limit` pixels on the long side."""
     h, w = image.shape[:2]
     scale = min(1.0, limit / max(h, w))
@@ -35,16 +67,15 @@ def steps(image, characters, limit=4000):
     size = [max(32, round(int(side * scale) / 32) * 32) for side in (w, h)]
     small = cv2.resize(image, size, interpolation=cv2.INTER_AREA if scale < .5
                        else cv2.INTER_LINEAR)
-    heat = (yield "det", normal(small))[0, 0]
+    heat = yield from detect(small, tile)
     lines = []
     for quad in in_order(boxes(heat, w, h)):
         crop = cut(image, quad)
         flip = (yield "ori", normal(cv2.resize(crop, (160, 80))))[0]
         turned = bool(flip[1] > flip[0])
         text, score = yield from recognise(np.rot90(crop, 2) if turned else crop, characters)
-        if text and score > .3:
-            lines.append(OcrLine(text, score, upright(quad, turned)))
-    again = join(image, lines)
+        lines.append(OcrLine(text, score, upright(quad, turned)))
+    again = settle(image, lines)
     answer = None
     while True:
         try:
@@ -73,7 +104,7 @@ def boxes(heat, width, height):
                                    cv2.CHAIN_APPROX_SIMPLE)
     scale = np.array([width / heat.shape[1], height / heat.shape[0]])
     found = []
-    for contour in contours[:1000]:
+    for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:1000]:
         centre, size, angle = cv2.minAreaRect(contour)
         if min(size) < 3:
             continue
@@ -124,6 +155,15 @@ def characters():
     return (MODELS / "characters.txt").read_text("utf-8").split("\n") + [" "]
 
 
+def _give_back():
+    """Return freed memory to the system. Linux otherwise keeps it, and small servers run out."""
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (ImportError, OSError, AttributeError):
+        pass
+
+
 class OnnxEngine:
     """Needs `pip install onnxruntime` and the files made by tools/convert_models.py."""
     name = "paddleocr-onnx"
@@ -135,18 +175,23 @@ class OnnxEngine:
         with self._lock:
             if self._sessions is None:
                 import onnxruntime
+                options = onnxruntime.SessionOptions()
+                if HOSTED:                     # Give memory back after every page
+                    options.enable_cpu_mem_arena = options.enable_mem_pattern = False
                 self._sessions = {name: onnxruntime.InferenceSession(
-                    str(MODELS / f"{name}.onnx"), providers=["CPUExecutionProvider"])
+                    str(MODELS / f"{name}.onnx"), options, providers=["CPUExecutionProvider"])
                     for name in ("det", "ori", "rec")}
                 self._characters = characters()
         return self._sessions
 
     def read(self, image):
         sessions = self.load()
-        work, answer = steps(image, self._characters), None
+        work, answer = steps(image, self._characters, *((1600, 640) if HOSTED else (4000,))), None
         while True:
             try:
                 name, value = work.send(answer)
             except StopIteration as done:
+                if HOSTED:
+                    _give_back()
                 return done.value
             answer = sessions[name].run(None, {"x": value})[0]

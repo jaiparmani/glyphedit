@@ -2,8 +2,10 @@
 
 Edit the words and the pictures in a PDF, newspaper clipping, magazine page, poster or photo, and keep the look of the original print. Everything runs on your computer.
 
+**[See hard examples](https://jaiparmani.github.io/glyphedit/showcase/)** · **[Try it in the browser](https://jaiparmani.github.io/glyphedit/)** · [Accuracy](ACCURACY_REPORT.md) · [Limits](KNOWN_LIMITATIONS.md)
+
 - **Images and scans** (PNG, JPEG, WebP, scanned PDF): text is found with PaddleOCR, the typeface is matched, and your new words are drawn into the original picture at full resolution.
-- **PDFs with real text**: the exact editor rewrites the PDF text itself with its own embedded font.
+- **PDFs with real text**: the exact editor rewrites the PDF text itself with its own embedded font. If that font lacks a letter, you are offered the full font first.
 - **Pictures in PDFs and scans**: select, replace, extract, crop, move, resize, rotate, flip, fade, copy or delete them. Text, vector art and other pictures stay as they are.
 
 ## Run on macOS or Linux
@@ -23,7 +25,8 @@ Open [localhost:8765](http://127.0.0.1:8765) and choose a sample or your own fil
 1. Click a word, line or paragraph and type. The preview is the real result, not an approximation.
 2. Check **Closest fonts**. The best five are ranked; you can pick another or search all installed and bundled fonts. Size, colour, spacing, alignment and line height are measured from the print and can be changed.
 3. **Move / resize** and **Perspective** change the box. Undo and redo cover every step and survive a restart.
-4. **Export** as PNG, JPEG or PDF at the original resolution.
+4. **Preview** shows the finished pages without outlines or handles, with a before/after switch and the label an export would add.
+5. **Export** as PNG, JPEG or PDF at the original resolution.
 
 Unchanged words keep their original pixels. New words are assembled from the same letters printed elsewhere on the page when they are available, which is how a custom typeface that no font library contains can still match. Other letters use the matched font.
 

@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 GLYPHEDIT_LOG=ERROR ../.venv/bin/python -W ignore ../tests/serve.py 8792 &
 server=$!
 trap 'kill $server' EXIT
-until curl -fs http://127.0.0.1:8792/healthz >/dev/null; do sleep 1; done
+until curl -fs http://127.0.0.1:8792/api/ready >/dev/null; do sleep 1; done
 version=$(node -p "require('@playwright/test/package.json').version")
 # The app trusts only local addresses, so forward the container's own port to this machine.
 docker run --rm --ipc=host -v "$PWD:/work:ro" -w /work -e GLYPHEDIT_URL=http://127.0.0.1:8792 \

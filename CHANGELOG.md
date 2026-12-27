@@ -1,0 +1,33 @@
+# Changelog
+
+## 2026-12-27
+
+### Typefaces and drawing
+- Bold, regular and italic words in one line each keep their own style. New words get the weight of the words they replace.
+- Added free fonts with the same measurements as Times New Roman, Arial, Courier New, Calibri, Cambria and Georgia, and Devanagari fonts.
+- Changing a word moves the rest of its line along instead of running into it.
+- Letters are reused only where weight and size agree. Specks no longer narrow a gap.
+- “Not sure” is shown when no font fits well.
+
+### Reading
+- Doubtful lines are read both ways round, which recovers lines the orientation step had turned upside down.
+- Times and numbers are no longer split by added spaces. Wide gaps in tables are kept.
+- Pages scanned sideways list their lines in reading order.
+- A page without text says so instead of failing. The page is shown while its text is still being read.
+- Misread text can be corrected without changing the page.
+
+### PDF
+- When a PDF lacks a letter, GlyphEdit names it and offers the full font. Nothing changes until you agree.
+- Notes for official records, drawn visibly beside the original. A searchable text layer for scans.
+
+### Editor
+- Find and replace with a list of every change, reset for a line, page or document, thumbnails, sharing, retry.
+- Phones: the chosen text stays in sight, the page zooms in while you type, and turning the phone refits it.
+
+### Server
+- `/api/health` and `/api/ready`, request numbers in error messages, logs without document text, clean-up of old temporary files.
+- The server image uses the ONNX models. It reads more accurately and stays under 1 GB.
+- Peak memory for editing fell from 535 to 483 MB.
+
+### Site
+- A showcase page at `/showcase/` with hard examples beside fresh prints.

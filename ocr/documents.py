@@ -235,6 +235,9 @@ class Document:
             state.append(self.objects.edits(n))
         if self.page(n)["mode"] == "exact":
             state.append(self.snapshot["revision"])
+        notes = [e for e in self.snapshot.get("notes", {}).values() if e["page"] == n]
+        if notes:                              # The export preview shows them
+            state.append(notes)
         return hashlib.sha1(json.dumps(state, sort_keys=True).encode()).hexdigest()[:12]
 
     def public(self):

@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 from ..interfaces import OcrLine
-from .lines import join, upright
+from .lines import settle, upright
 
 # Use cached models without asking a model host whether it is reachable.
 os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
@@ -66,8 +66,8 @@ class PaddleEngine:
         lines = self._pass(image)
         # The overlap re-reader loads a second recognizer; keep one model in the cloud.
         if _hosted():
-            return lines
-        steps = join(image, lines)
+            return [v for v in lines if v.text and v.confidence > .3]
+        steps = settle(image, lines)
         answer = None
         while True:
             try:
@@ -91,8 +91,7 @@ class PaddleEngine:
         for text, score, quad, turned in zip(texts, result["rec_scores"], result["rec_polys"],
                                              angles):
             quad = np.asarray(quad, float) * np.asarray(scale)
-            if text.strip() and score > .3:
-                lines.append(OcrLine(text.strip(), float(score), upright(quad, turned == 1)))
+            lines.append(OcrLine(text.strip(), float(score), upright(quad, turned == 1)))
         return lines
 
     def _recognise(self, crop):
