@@ -398,3 +398,22 @@ def test_hidden_text_follows_an_edited_scan(store, truth_ocr):
         assert " ".join([*line["text"].split()[:-1], "August"]) in " ".join(after.split())
         assert [t for t in before if t and t != line["text"]] == [t for t in after.split("\n") if t in before and t]
         assert "August" in pypdfium2.PdfDocument(made)[0].get_textpage().get_text_range()
+
+
+def test_letters_that_are_drawings(store):
+    """Type 3 fonts, as Chrome and TeX write them, are real text too."""
+    def drawn(line):
+        sheet = Sheet()
+        shapes = {c: sheet.object("<<>>", f"600 0 0 0 500 700 d1 50 0 {100 + 60 * k} {700 - 50 * k} re f".encode())
+                  for k, c in enumerate("abcdef")}
+        font = lambda: None
+        font.name = "T"
+        font.ref = sheet.object("<</Type/Font/Subtype/Type3/FontBBox[0 0 600 700]/FontMatrix[.001 0 0 .001 0 0]/FirstChar 97"
+                                "/LastChar 102/Widths[600 600 600 600 600 600]/Resources<<>>/Encoding<</Type/Encoding"
+                                "/Differences[97/a/b/c/d/e/f]>>/CharProcs<<" +
+                                "".join(f"/{c} {r} 0 R" for c, r in shapes.items()) + ">>>>")
+        sheet.page(f"BT /T 20 Tf 40 200 Td ({line}) Tj ET", [font])
+        return sheet.bytes()
+    start = drawn("abcdef")
+    assert store.create(start, "drawn.pdf").page(0)["mode"] == "exact"
+    alike(service.edit(start, 0, spans(start)[0]["id"], "fadedface", kerns=kerns), drawn("fadedface"), share=0)

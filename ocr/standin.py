@@ -11,7 +11,7 @@ from io import BytesIO
 import numpy as np
 import pymupdf as pdf
 
-from engine import Model, open_pdf
+from engine import index, open_pdf
 
 from .catalog import CHAR_INDEX, catalog, load
 
@@ -149,32 +149,22 @@ class Shapes:
     def __init__(self, data, n, target):
         doc, page = open_pdf(data, n)
         page.set_rotation(0)
-        from engine import index
-        span = next(s for s in index(data, page)[1] if s["id"] == target)
+        model, spans = index(data, page)[:2]
+        span = next(s for s in spans if s["id"] == target)
         region = span["region"]
-        self.name, self.faces = region.show.face.family, {}
-        self.masks, self.wide = {}, {}
-        model = region.show
-        kin = {}
-        for u in region.units:
-            if u.g and not u.face.name.startswith("GE"):
-                kin[u.face] = None
-        for face in _fonts_of(data, page, region) + list(kin):
+        show = region.show
+        self.name, self.faces, self.masks, self.wide = show.face.family, {}, {}, {}
+        kin = {u.face: None for u in region.units if u.g and not u.face.name.startswith("GE")}
+        for face in [f for f in model.faces.values() if f.family == self.name] + list(kin):
             for char, code in face.seen.items():
                 if len(char) == 1 and char in CHAR_INDEX and char not in self.faces:
                     self.faces[char] = face, code
         sheet = pdf.open(stream=data, filetype="pdf")
-        stretch = model.per / model.em if model.em else 1
         for char, (face, code) in sorted(self.faces.items())[:90]:
             self.masks[char] = _ink(sheet, face, code)
             self.wide[char] = face.width(code) / 1000
         self.masks = {c: m for c, m in self.masks.items() if m is not None}
-        self.stretch = stretch
-
-
-def _fonts_of(data, page, region):
-    """The page's fonts that belong to the region's typeface."""
-    return [f for f in Model(data, page).faces.values() if f.family == region.show.face.family]
+        self.stretch = show.per / show.em if show.em else 1
 
 
 def _ink(doc, face, code):
@@ -269,12 +259,30 @@ def suggest(data, n, target, letters):
     order = np.argsort(np.where(np.isnan(far), 9, far), kind="stable")[:14]
     chars = (_near(known, letters) + known)[:16]
     chars = list(dict.fromkeys(chars))
-    font = min((bundled[i] for i in order), key=lambda f: _loss(shapes, f, chars))
+    # A font drawn after the PDF's own typeface has the right forms of letters like g, Q and J.
+    twin = next((v for k, v in ALIKE.items() if plain(shapes.name).startswith(k)), None)
+    some = [bundled[i] for i in order]
+    some += [f for f in bundled if f.family == twin and f.italic == italic and f not in some]
+    some += [f for f in bundled if f not in some and f.italic == italic and
+             f.family in {o.family for o in some[:6]} and abs(f.weight - weight) <= 200]
+
+    def cost(f):
+        # An outline can make letters heavier, though less well, but never lighter.
+        lack = _lack(shapes, f, letters)[2]
+        return _loss(shapes, f, chars) * (.7 if f.family == twin else 1) + (2 * lack if lack > 0 else -4 * lack)
+    font = min(some, key=cost)
     return font, False, fit(shapes, font, letters)
 
 
 def fit(shapes, font, letters):
     """Size, width and extra stroke that make a font's letters match the ones around them."""
+    size, width, lack = _lack(shapes, font, letters)
+    stroke = min(lack, .05)
+    return round(size, 3), round(width, 3), round(stroke, 4) if stroke > .004 else 0
+
+
+def _lack(shapes, font, letters):
+    """Size and width to match the letters around, and how much thicker (below 0: thinner) to be then."""
     chars = _near(shapes.masks, letters)
     pairs = [(shapes.masks[c], _of(font, c)) for c in chars]
     pairs = [(a, b) for a, b in pairs if b]
@@ -284,8 +292,7 @@ def fit(shapes, font, letters):
     width = float(np.clip(np.median([(a[2] - a[1]) / ((b[2] - b[1]) * size) for a, b in pairs]), .85, 1.18))
     # An outline of width t adds half of it outside the shape, all along its edge.
     lack = np.median([(a[5] - b[5] * size**2 * width) / max(.1, b[6] * size * (1 + width) / 2) for a, b in pairs])
-    stroke = float(np.clip(2 * lack, 0, .05))
-    return round(size, 3), round(width, 3), round(stroke, 4) if stroke > .004 else 0
+    return size, width, float(2 * lack)
 
 
 def _draws(font, text):

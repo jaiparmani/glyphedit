@@ -190,10 +190,12 @@ class Document:
             raise ValueError(f"Choose a PDF with 1 to {MAX_PAGES} pages.")
         for page in doc:
             width, height = page.rect.width, page.rect.height
-            visible = any(s["type"] != 3 and s["opacity"] and s["chars"]
+            images = page.get_image_info()
+            covered = any((pdf.Rect(i["bbox"]) & page.rect).get_area() > .9 * page.rect.get_area() for i in images)
+            # Letters that are little drawings (Type 3) are reported like invisible ones.
+            visible = any((s["type"] != 3 or "T3" in s["font"] and not covered) and s["opacity"] and s["chars"]
                           for s in page.get_texttrace())
             dpi = EXACT_DPI if visible else 300.0
-            images = page.get_image_info()
             if not visible and len(images) == 1:
                 box = pdf.Rect(images[0]["bbox"]) & page.rect
                 if box.get_area() > .9 * page.rect.get_area():

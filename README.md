@@ -83,9 +83,9 @@ After starting the app once, `sh build_site.sh` creates `_site/`, which any stat
 
 ## Current limits
 
-The main editor accepts files up to 100 MB, 80 megapixels and 200 pages, and works in 8 bits per channel. The classic editor accepts 20 MB per PDF, page dimensions up to 14,400 points. Pages over 2,200 points are previewed and compared at reduced resolution. Supports horizontal and vertical text, custom letter spacing, rotated pages and a subset of Identity-H fonts. Standard WinAnsi Latin fonts allow printable ASCII. For other fonts, try characters already visible in that font on the page. Fonts without an embedded program can render differently across viewers.
+The main editor accepts files up to 100 MB, 80 megapixels and 200 pages, and works in 8 bits per channel. The classic editor accepts 20 MB per PDF, page dimensions up to 14,400 points. Pages over 2,200 points are previewed and compared at reduced resolution. The exact editor keeps letter, pair and word spacing, alignment (left, right, centred, justified, table columns), underlines, strike-throughs, highlights, links and dotted leaders. In a paragraph, words that no longer fit move on to the next lines, but the paragraph never gains a line. Letters missing from the font are taken from another subset of the same font in the file. Otherwise a stand-in is offered for those letters only. Fonts without an embedded program can render differently across viewers.
 
-Nested forms, unusual encodings and complex scripts may be view-only or have limited editable regions. The exact path has no automatic font substitution or paragraph reflow. A line may consist of several selectable regions. Avoid digitally signed PDFs because rewriting invalidates signatures. This tool is unsuitable for secure redaction. Only edit files and fonts you have permission to use.
+Joining scripts (such as Arabic and Devanagari) can be shortened or rearranged only where no new letter shapes are needed. Text that would run into its neighbours, or off the page, is refused with a message that says how much to shorten it. Paragraphs do not flow across columns or pages. Signed and restricted PDFs are refused. In a scan with invisible recognised text, that text follows the edit on export. This tool is unsuitable for secure redaction. Only edit files and fonts you have permission to use.
 
 ## Tests
 

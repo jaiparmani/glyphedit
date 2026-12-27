@@ -1190,7 +1190,7 @@ class Edit:
             now = median(p.words) if p.words else space
             # Some programs never set words closer than normal. Then neither does an edit.
             least = .72 if any(o.words and median(o.words) < .97 * self.natural(o) for o in lines or [p]) else \
-                .99 if "Skia" in str(self.model.page.parent.metadata.get("producer")) else .9
+                .99 if "Skia" in str(self.model.page.parent.metadata.get("producer")) else .84
             if now + extra < least * space or now + extra > max(2.4 * space, 1.3 * now):
                 if flow and lines and self.reflow(p, units, lines, k, now + extra < space, x1 - x0):
                     return
@@ -1204,11 +1204,11 @@ class Edit:
             lo, hi, why = self.room(p, mode, lines)
             room = dict(right=x1 - lo, middle=2 * min(hi - (x0 + x1) / 2, (x0 + x1) / 2 - lo)).get(mode, hi - x0)
             if b - a > max(room, x1 - x0) + .02:
-                corners = [x*p.d[0] + y*p.d[1] for x in (0, self.model.page.rect.width)
-                           for y in (0, self.model.page.rect.height)]
-                require(b - a < max(corners) - min(corners), "Text would leave the page.")
                 if flow and self.reflow(p, units, lines, k, True, hi - x0):
                     return
+                rect = self.model.page.rect
+                if b - a > abs(p.d[0]) * rect.width + abs(p.d[1]) * rect.height:
+                    why = "Text would leave the page."
                 self.squeeze(p, units, b - a - room, self.natural(p), why)
         self.place(units, p.units[0].u)
         a, b = self.extent(units)
