@@ -366,3 +366,35 @@ def test_refusals():
     locked = pdf.open(stream=one("Locked text")).tobytes(encryption=pdf.PDF_ENCRYPT_AES_256, user_pw="a", owner_pw="b")
     with pytest.raises(ValueError, match="Encrypted"):
         spans(locked)
+
+
+# Scans with hidden text ------------------------------------------------------------------------------
+
+def test_hidden_text_follows_an_edited_scan(store, truth_ocr):
+    """Recognition programs put invisible words over a scan. Search must find the new ones."""
+    from ocr import samples
+    from ocr.documents import png
+    sample = samples.make("poster")
+    sheet = Sheet(1200 * .24, 1600 * .24)
+    page = sheet.doc.new_page(width=1200 * .24, height=1600 * .24)
+    page.insert_image(page.rect, stream=png(sample.image))
+    for item in sample.truth:
+        q = item.quad * .24
+        size = (q[3][1] - q[0][1]) * .8
+        at = pdf.Point(q[3][0], q[3][1] - size * .2)
+        wide = (q[2][0] - q[3][0]) / pdf.get_text_length(item.text, fontsize=size)
+        page.insert_text(at, item.text, fontsize=size, render_mode=3, morph=(at, pdf.Matrix(wide, 1)))
+    before = page.get_text().split("\n")
+    doc = store.create(sheet.bytes(), "scan.pdf")
+    assert doc.page(0)["mode"] == "image"
+    regions = doc.regions(0)
+    line = next(r for r in regions if r["level"] == "line" and r["text"].startswith("Friday"))
+    word = next(r for r in regions if r["id"] == line["children"][-1])
+    doc.edit(0, word["id"], "August")
+    for label in (False, True):
+        made = export(doc, "pdf", 0, 95, label)[0]
+        after = pdf.open(stream=made)[0].get_text()
+        assert line["text"] not in after and " ".join(after.split()).count("August") == 1
+        assert " ".join([*line["text"].split()[:-1], "August"]) in " ".join(after.split())
+        assert [t for t in before if t and t != line["text"]] == [t for t in after.split("\n") if t in before and t]
+        assert "August" in pypdfium2.PdfDocument(made)[0].get_textpage().get_text_range()

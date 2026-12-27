@@ -454,7 +454,7 @@ class Model:
                 if last:
                     last.chained = True        # The next text starts where this one ends
                 parts = args[0] if op == b"TJ" else [args[-1]]
-                tm, last = self._show(parts, state, tm, path, i, list(marks))
+                tm, last = self._show(parts, state, tm, line, path, i, list(marks))
             elif op in (b"BDC", b"BMC"):
                 marks.append(i if op == b"BDC" else None)
             elif op == b"EMC":
@@ -527,7 +527,7 @@ class Model:
         if s.shown:
             (self.shapes if into is None else into).append(s)
 
-    def _show(self, parts, state, tm, path, i, marks):
+    def _show(self, parts, state, tm, line, path, i, marks):
         """Place the glyphs of one instruction. Returns the pen's new matrix and the record."""
         s = Show()
         face, tfs, th = state["face"], state["tfs"], state["th"]
@@ -547,6 +547,7 @@ class Model:
         s.slant = round((m[0]*m[2] + m[1]*m[3]) / (k*k), 3) if k else 0
         x0, y0 = at(m, 0, state["rise"])
         s.start, s.v = x0*s.d[0] + y0*s.d[1], x0*s.n[0] + y0*s.n[1]
+        s.tm, s.line = tm, line
         s.clip, s.frame, s.glyphs, x = state["clip"], state["frame"], [], 0.
         s.raw = len(self.shows)
         for part in parts:
@@ -1188,7 +1189,8 @@ class Edit:
             extra, space = (x1 - x0 - (b - a)) / len(spots), self.natural(p)
             now = median(p.words) if p.words else space
             # Some programs never set words closer than normal. Then neither does an edit.
-            least = .72 if any(o.words and median(o.words) < .97 * self.natural(o) for o in lines or [p]) else .99
+            least = .72 if any(o.words and median(o.words) < .97 * self.natural(o) for o in lines or [p]) else \
+                .99 if "Skia" in str(self.model.page.parent.metadata.get("producer")) else .9
             if now + extra < least * space or now + extra > max(2.4 * space, 1.3 * now):
                 if flow and lines and self.reflow(p, units, lines, k, now + extra < space, x1 - x0):
                     return
@@ -1614,7 +1616,7 @@ class Stand:
 # Writing ---------------------------------------------------------------------------------------------
 
 def number(v):
-    return FloatObject(f"{v:.4f}".rstrip("0").rstrip(".") if abs(v) >= 5e-5 else "0")
+    return FloatObject(f"{v:.5f}".rstrip("0").rstrip(".") if abs(v) >= 5e-6 else "0")
 
 
 class Writer:
@@ -1625,6 +1627,7 @@ class Writer:
         self.doc = pdf.open(stream=data, filetype="pdf")
         self.n = self.model.page.number
         self.swap = {}                         # (stream, index) to the instructions to put there
+        self.grown = {}                        # Forms whose frame grows, with their new extent
         self.names = {}                        # (stream, font) to a resource name
         self.new_names = {}                    # Stream to {category: {name: object}}
         self.expected = {}                     # Show to its glyphs after the edit
@@ -1754,6 +1757,33 @@ class Writer:
         if about and "/ActualText" in about:
             rest = DictionaryObject({k: v for k, v in about.items() if k != "/ActualText"})
             self.swap[path, i] = [([args[0], rest], op)]
+
+    def unseen(self, s, rows):
+        """Instructions for invisible text of its own, given inside those of another text."""
+        out = [([], b"ET"), ([], b"q"), ([], b"BT"), ([number(3)], b"Tr")]
+        out += [([number(0)], op) for op in (b"Tc", b"Tw", b"Ts")]
+        back = tuple(~pdf.Matrix(*s.state["ctm"]))
+        for outline, text, file in rows:
+            left, right, top = (pdf.Point(outline[k]) for k in (3, 2, 0))
+            wide, tall = abs(right - left), abs(top - left)
+            stand = Stand(pdf.Font(fontbuffer=file) if file else pdf.Font("helv"), "GH" + (sha1(file).hexdigest()[:8] if file else "elv"))
+            codes = [stand.face.has_glyph(ord(c)).to_bytes(2, "big") for c in text] if file else \
+                [c.encode("cp1252", "replace") for c in text]
+            size = tall * .8
+            natural = stand.face.text_length(text, size)
+            if min(wide, tall, natural) < .1:
+                continue
+            if (s.path, stand.name) not in self.names:
+                page = self.doc[self.n]
+                ref = page.insert_font(fontname=stand.name, fontbuffer=file) if file else page.insert_font(fontname="helv")
+                self.names[s.path, stand.name] = ref
+                self.new_names.setdefault(s.path, {}).setdefault("Font", {})[stand.name] = ref
+            across, base = (right - left) / wide, left + (top - left) * .22
+            up = (top - left) / tall
+            m = mul((across.x, across.y, up.x, up.y, base.x, base.y), back)
+            out += [([NameObject("/" + stand.name), number(size)], b"Tf"), ([number(wide / natural * 100)], b"Tz"),
+                    ([number(v) for v in m], b"Tm"), ([ByteStringObject(b"".join(codes))], b"Tj")]
+        return out + [([], b"ET"), ([], b"Q"), ([], b"BT")]
 
     def _stroke(self, s, width):
         """Make letters heavier with an outline in their own colour, or stop doing so."""
@@ -1890,7 +1920,6 @@ class Writer:
 
     def _frames(self):
         """Widen a clipping frame that was made to fit the old words."""
-        self.grown = {}
         for p, units in self.edit.lines.items():
             s = p.main.show
             a, b = self.edit.extent(units)
@@ -2126,6 +2155,83 @@ def change(data, number, target, value, font=None, kerns=None):
     result = writer.run()
     verify(data, number, result, edit, writer, old, page)
     return result
+
+
+def relayer(data, n, items):
+    """Change the invisible text that recognition programs put over a scan.
+
+    `items` are (outline of the old words on the unturned page, [(outline, new text, font file)]).
+    The new text takes the old one's place in the reading order. Returns the file and the items
+    for which there was no such text.
+    """
+    page = open_pdf(data, n)[1]
+    page.set_rotation(0)
+    model = Model(data, page)
+    writer = Writer(data, Edit(model))
+    hidden = [s for s in model.shows if s.tr == 3 and s.glyphs]
+    gone, first, missed = {}, {}, []
+    for item in items:
+        area = [pdf.Point(p) for p in item[0]]
+        across, down = area[1] - area[0], area[3] - area[0]
+        inside = []
+        for s in hidden:
+            hit, words = set(), [[]]
+            for g in s.glyphs:
+                words[-1].append(g)
+                if not g.text.strip():
+                    words.append([])
+                u, v = g.u + g.w / 2, s.v - .3 * s.em
+                spot = pdf.Point(u*s.d[0] + v*s.n[0], u*s.d[1] + v*s.n[1]) - area[0]
+                a, b = ((spot.x*k.x + spot.y*k.y) / max(1e-6, k.x**2 + k.y**2) for k in (across, down))
+                if 0 <= a <= 1 and -.15 <= b <= 1.15 and g not in gone and g.text.strip():
+                    hit.add(g)
+            # Such text is seldom exactly in place, so whole words are taken.
+            words = [[g for g in w if g.text.strip()] for w in words]
+            taken = [g for w in words if w and 2 * sum(g in hit for g in w) > len(w) for g in w]
+            if taken:                          # With the spaces between them
+                inside += [g for g in s.glyphs if taken[0].k <= g.k <= taken[-1].k and g not in gone]
+        if not inside:
+            missed.append(item)
+            continue
+        gone.update(dict.fromkeys(inside))
+        first.setdefault(inside[0].show, []).append((inside[0].k, item[1]))
+    for s in {g.show for g in gone}:
+        rest, out, pen = [g for g in s.glyphs if g not in gone], [], s.start
+
+        def run(glyphs, pen, end=None):
+            array = []
+            for g in glyphs:
+                if abs(g.u - pen) > 1e-5 * max(1, s.per) and s.per:
+                    array.append(number(-(g.u - pen) / s.per * 1000))
+                array.append(ByteStringObject(g.code))
+                pen = g.u + g.w + (s.tc + (s.tw if g.code == b" " else 0)) * s.along
+            if end is not None and s.per:
+                array.append(number(-(end - pen) / s.per * 1000))
+            return [([ArrayObject(array)], b"TJ")] if array else [], pen
+        args, op = model.streams[s.path]["ops"][s.op]
+        if op == b'"':
+            out += [([args[0]], b"Tw"), ([args[1]], b"Tc")]
+        if op in (b"'", b'"'):
+            out.append(([], b"T*"))
+        done = 0
+        for k, rows in sorted(first.get(s, ()), key=lambda t: t[0]):
+            part, _ = run([g for g in rest if done <= g.k < k], pen)
+            out += part + writer.unseen(s, rows) + [([number(v) for v in s.tm], b"Tm")]
+            done, pen = k, s.start
+        out += run([g for g in rest if g.k >= done], pen, s.end if s.chained else None)[0]
+        if s in first and not s.chained:       # Later instructions count from the start of the line
+            out.append(([number(v) for v in s.line], b"Tm"))
+        writer.swap[s.path, s.op] = out
+        for i in s.marks:
+            writer._unmark(s.path, i)
+    if not gone:
+        return data, missed
+    writer._streams()
+    result = writer.doc.tobytes(garbage=1, deflate=True)
+    updated = open_pdf(result, n)[1]
+    updated.set_rotation(0)
+    require(not ImageChops.difference(render(page), render(updated)).getbbox(), "The hidden text could not be changed.")
+    return result, missed
 
 
 def verify(data, number, result, edit, writer, old, page):
