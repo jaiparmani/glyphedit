@@ -651,17 +651,15 @@ class Document:
     @staticmethod
     def set_exact(data, n, target, text, stand_in=False):
         """Edit a PDF's own text. Returns the new file and the font that stood in, if any."""
+        from . import standin                  # Needs the font collection, which other pages do not
         try:
-            return service.edit(data, n, target, text), None
+            return service.edit(data, n, target, text, None, standin.kerns), None
         except MissingLetters as missing:
-            from . import standin              # Needs the font collection, which most edits do not
-            _, page = service.open_pdf(data, n)
-            page.set_rotation(0)
-            span = next(s for s in service.index(data, page)[1] if s["id"] == target)
-            font, same = standin.suggest(data, n, span, text)
+            font, same, fit = standin.suggest(data, n, target, missing.letters)
             if not stand_in:
                 raise standin.NeedsFont(missing.letters, font, same) from None
-            return service.edit(data, n, target, text, standin.cut(font, text)), font
+            other = dict(file=standin.cut(font, "".join(missing.letters)), fit=fit)
+            return service.edit(data, n, target, text, other, standin.kerns), font
 
     def _edit_exact(self, n, rid, text, stand_in=False):
         if not re.fullmatch(r"x\d+", rid):
