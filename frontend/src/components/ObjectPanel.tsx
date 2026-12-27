@@ -106,6 +106,15 @@ export function ObjectPanel({ object }: { object: PageObject }) {
         <input type="checkbox" checked={aspect} onChange={(e) => store.set({ aspect: e.target.checked })} />
         <span>Keep proportions<small>Hold Shift while dragging to switch.</small></span>
       </label>
+      {object.type === 'image' && object.blends && (
+        <label className="check">
+          <input
+            type="checkbox" data-testid="blend" checked={draft?.change.blend ?? object.blend} disabled={off}
+            onChange={(e) => (draft?.pending ? store.draftObject : store.changeObject)({ blend: e.target.checked })}
+          />
+          <span>Match the page<small>Gives the image the light, colours and grain of the page.</small></span>
+        </label>
+      )}
       <h3>Align on page</h3>
       <div className="row-buttons align">
         {([['Left', 0, null], ['Centre', 0.5, null], ['Right', 1, null], ['Top', null, 0], ['Middle', null, 0.5], ['Bottom', null, 1]] as const).map(

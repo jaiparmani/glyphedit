@@ -97,6 +97,10 @@ export interface PageObject {
   flip_h: boolean
   flip_v: boolean
   opacity: number
+  /** A new picture gets the look of the page around it. */
+  blend: boolean
+  /** Whether that makes a difference here. */
+  blends: boolean
   asset: string | null
   source: { width?: number; height?: number; format?: string; bytes?: number; alpha?: boolean; dpi?: number | null; name?: string }
   digest: string | null
@@ -125,6 +129,7 @@ export interface ObjectChange {
   flip_h?: boolean
   flip_v?: boolean
   opacity?: number
+  blend?: boolean
   hidden?: boolean
   asset?: string
   scope?: 'one' | 'all'

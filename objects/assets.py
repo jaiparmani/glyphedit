@@ -198,3 +198,19 @@ def embed_pixels(doc, rgba):
     if (rgb[..., 0] == rgb[..., 1]).all() and (rgb[..., 1] == rgb[..., 2]).all():
         return add(f"/ColorSpace/DeviceGray{mask}", rgb[..., 0])
     return add(f"/ColorSpace/DeviceRGB{mask}", rgb)
+
+
+def embed_grey(doc, root, key):
+    """Add a picture without its colours, for documents printed in black. Returns its number."""
+    image, meta = picture(root, key), read(root, key)
+    if meta["alpha"] or meta["format"] != "JPEG":
+        grey = np.asarray(image.convert("RGBA").convert("LA"))
+        return embed_pixels(doc, grey[..., [0, 0, 0, 1]])
+    out = BytesIO()
+    image.convert("L").save(out, "JPEG", quality=93)
+    ref = doc.get_new_xref()
+    doc.update_object(ref, "<</Type/XObject/Subtype/Image/BitsPerComponent 8/ColorSpace/DeviceGray"
+                           f"/Width {image.width}/Height {image.height}>>")
+    doc.update_stream(ref, out.getvalue(), new=1, compress=0)
+    doc.xref_set_key(ref, "Filter", "/DCTDecode")
+    return ref

@@ -191,11 +191,15 @@ class Objects:
             o.base_quad = o.quad
             if o.id in changed:
                 self._merge(o, changed.pop(o.id))
+        for o in out:
+            o.blends = o.type == "image" and (host is not None and o.origin != "native" or
+                                              o.origin == "native" and bool(o.asset) and self._matches(n, o))
         for e in changed.values():             # Added pictures and drawings
             if e["origin"] != "added":
                 continue
             o = PageObject(e["id"], e["type"], n, e["quad"], "added", len(out))
             self._merge(o, e)
+            o.blends = o.type == "image" and host is not None
             if e.get("from"):
                 try:
                     source = self._original(*e["from"])
@@ -586,7 +590,35 @@ class Objects:
         def drawn(walker, name, m):
             return [native.cm(m), ([name], b"Do")]
 
-        def content(walker, e, alpha=1.0):
+        def new(e, found=None):
+            """A new picture for the page: its object, and how it is turned."""
+            meta = assets.read(self.assets, e["asset"])
+            if found is not None and e.get("blend") and self._colourless(n, found.ref):
+                key = "grey", e["asset"]
+                if key not in embedded:
+                    embedded[key] = assets.embed_grey(opened, self.assets, e["asset"])
+                return f"{embedded[key]} 0 R", assets.turn(1)
+            return embed(e["asset"]), assets.turn(meta["orientation"])
+
+        def shaped(walker, e, found, into=np.eye(3)):
+            """Keep the rounded corners that the old picture had."""
+            shape = self._shape(n, found.ref) if found is not None and e.get("blend") and \
+                not assets.read(self.assets, e["asset"])["alpha"] else None
+            if shape is None:
+                return []
+            _, crop, turned = native.upright(found, to_page)
+            m = native.picture_matrix(e["quad"], crop, False, False, back, turned) @ into
+            box = apply(e["quad"], back @ into)
+            low, high = box.min(0) - 1, box.max(0) + 1
+            form = opened.get_new_xref()
+            opened.update_object(form, "<</Type/XObject/Subtype/Form/BBox[{:.3f} {:.3f} {:.3f} {:.3f}]"
+                                       "/Group<</S/Transparency/CS/DeviceGray>>/Resources<</XObject"
+                                       "<</M {} 0 R>>>>>>".format(*low, *high, shape[1]))
+            numbers = " ".join(f"{v:.6f}" for v in (*m[0, :2], *m[1, :2], *m[2, :2]))
+            opened.update_stream(form, f"q 1 g {numbers} cm /M Do Q".encode(), new=1)
+            return [([walker.name("/ExtGState", f"<</SMask<</S/Luminosity/G {form} 0 R>>>>")], b"gs")]
+
+        def content(walker, e, alpha=1.0, found=None):
             """Instructions for a picture in its frame, from a clean graphics state."""
             if e["origin"] != "native" and self._blends(n, e):
                 made = self.rendition(n, e)
@@ -599,9 +631,10 @@ class Objects:
                 (x0, y0), _, (x1, y1), _ = e["quad"]
                 if [x1 - x0, y1 - y0] == [meta["width"], meta["height"]] and x0 % 1 == y0 % 1 == 0:
                     shape = (snug((x0, y0, x1, y1)), *shape[1:])
-                m = native.picture_matrix(*shape, back, assets.turn(meta["orientation"]))
-                return start + drawn(walker, walker.name("/XObject", embed(e["asset"])), m) + \
-                    [([], b"Q")]
+                ref, turned = new(e, found)
+                m = native.picture_matrix(*shape, back, turned)
+                return start + shaped(walker, e, found) + \
+                    drawn(walker, walker.name("/XObject", ref), m) + [([], b"Q")]
             source = self._original(*(e.get("from") or (n, e["id"])))
             f = source["found"]
             if source["region"] is not None:
@@ -627,14 +660,16 @@ class Objects:
             now = found.ctm @ shift
             shape = (e["quad"], e["crop"], e["flip_h"], e["flip_v"])
             if e["asset"]:
-                upright = assets.turn(assets.read(self.assets, e["asset"])["orientation"])
+                ref, upright = new(e, found)
                 m = native.picture_matrix(*shape, back, upright)
-                last = ([walker.name("/XObject", embed(e["asset"]))], b"Do")
+                last = ([walker.name("/XObject", ref)], b"Do")
             else:
                 m = native.picture_matrix(*shape, back, turned)
                 last = found.op
+            corners = shaped(walker, e, found, np.linalg.inv(now)) \
+                if e["asset"] and walker.state.plain else []
             return [([], b"q"), *polygon(e["quad"]), native.cm(shift), *walker.flat(),
-                    *faded(walker, walker.state.alpha * e["opacity"]),
+                    *faded(walker, walker.state.alpha * e["opacity"]), *corners,
                     native.cm(m @ np.linalg.inv(now)), last, ([], b"Q")]
 
         def change(e):
@@ -644,7 +679,7 @@ class Objects:
                 if e["hidden"]:
                     return []
                 return masked(found, walker, e) if found.masked else \
-                    content(walker, e, walker.state.alpha)
+                    content(walker, e, walker.state.alpha, found)
             return draw
 
         def over_scan(items):
@@ -713,6 +748,38 @@ class Objects:
         page.set_contents(ref)
         opened.xref_set_key(page.xref, "Resources", walker.resource_text())
         return opened
+
+    def _shape(self, n, ref):
+        """The object that rounds the corners of a PDF's picture, if it is a simple shape."""
+        def make():
+            opened = pdf.open(stream=self.base(), filetype="pdf")
+            for key in ("SMask", "Mask"):
+                kind, value = opened.xref_get_key(ref, key) if ref else ("null", "")
+                if kind != "xref":
+                    continue
+                mask = pdf.Pixmap(opened, int(value.split()[0]))
+                solid = np.frombuffer(mask.samples, np.uint8).reshape(mask.height, -1)[:, :mask.width] > 127
+                edges = cv2.findContours(solid.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]
+                # Cut-outs belong to their own picture. Rounded and oval frames belong to the page.
+                if .75 < solid.mean() < 1 and len(edges) == 1 and \
+                        solid.sum() > .97 * cv2.contourArea(cv2.convexHull(edges[0])):
+                    return key, int(value.split()[0])
+            return None
+        return self.cache.get(self._key("shape", self._revision(), ref), make)
+
+    def _colourless(self, n, ref):
+        """Whether a PDF page, and the picture on it, are printed in black only."""
+        def make():
+            opened = pdf.open(stream=self.base(), filetype="pdf")
+            space = pdf.Pixmap(opened, ref).colorspace if ref else None
+            page = self.doc.original(n)
+            return bool(space is not None and space.n == 1 and
+                        (page.max(2).astype(int) - page.min(2)).max() < 4)
+        return self.cache.get(self._key("colourless", self._revision(), n, ref), make)
+
+    def _matches(self, n, o):
+        ref = next((f.ref for f, *_ in self._native(n) if f.id == o.id), 0)
+        return bool(self._shape(n, ref) or self._colourless(n, ref))
 
     def _blends(self, n, e):
         """Whether a picture is printed into a scan or photo instead of laid on top."""
