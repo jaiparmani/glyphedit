@@ -190,7 +190,7 @@ def embed_pixels(doc, rgba):
     def add(head, plane):
         ref = doc.get_new_xref()
         doc.update_object(ref, f"<</Type/XObject/Subtype/Image/BitsPerComponent 8/Width {w}/Height {h}{head}>>")
-        doc.update_stream(ref, zlib.compress(np.ascontiguousarray(plane).tobytes(), 4), new=1, compress=0)
+        doc.update_stream(ref, zlib.compress(np.ascontiguousarray(plane).tobytes(), 1), new=1, compress=0)
         doc.xref_set_key(ref, "Filter", "/FlateDecode")
         return ref
     rgb, alpha = rgba[..., :3], rgba[..., 3]

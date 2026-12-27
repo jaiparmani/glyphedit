@@ -5,6 +5,7 @@ compression. Pages without grain and blur, such as screenshots, get the clean pi
 """
 import dataclasses
 from dataclasses import dataclass
+from functools import cached_property
 
 import cv2
 import numpy as np
@@ -303,6 +304,15 @@ class Look:
     dots: Dots | None = None
     seed: int = 7
 
+    @cached_property
+    def grain(self):
+        """Noise to add before compression, never more colourful than the page: coarse compression
+        turns the little that is missing into blotches."""
+        raw, grey = self.camera.raw, np.outer(np.ones(3, np.float32), LUMA)
+        have, seen = (np.linalg.norm(m - grey @ m) for m in (raw.mix, self.camera.noise.mix))
+        k = min(1., seen / max(have, 1e-6))
+        return dataclasses.replace(raw, mix=grey @ raw.mix + k * (raw.mix - grey @ raw.mix))
+
     def moved(self, image, quad):
         """The same inks under the light, and on the paper, of another place."""
         now = paper(image, quad, False)
@@ -327,7 +337,7 @@ class Look:
         x, y = box[0] - self.origin[0], box[1] - self.origin[1]
         cam, out = self.camera, clean.astype(np.float32)
         if cam.noise is not None:
-            grain = cam.raw.on(out, (self.seed, max(0, box[0]), max(0, box[1])))
+            grain = self.grain.on(out, (self.seed, max(0, box[0]), max(0, box[1])))
             out = out + (grain if amount is None else grain * amount[..., None])
         out = cam.jpeg.apply(out, x, y) if cam.jpeg else np.clip(out, 0, 255)
         if self.neutral:
