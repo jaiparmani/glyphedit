@@ -17,6 +17,30 @@ def wide_blur(image, sigma):
     return cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
 
 
+def _relax(value, right, pull, area):
+    """One multigrid round for: neighbours are equal, cells with a pull follow it."""
+    cross = np.float32([[0, 1, 0], [1, 0, 1], [0, 1, 0]])
+    around = lambda m: cv2.filter2D(m, -1, cross, borderType=cv2.BORDER_CONSTANT)
+    weight = (np.maximum(around(area) + pull, 1e-3) if min(area.shape) > 1 else pull + 1)[..., None]
+    mask = area[..., None]
+    smooth = lambda v: v + .8 * mask * ((right + around(v * mask)) / weight - v)
+    small = min(area.shape) < 6
+    for _ in range(30 if small else 2):
+        value = smooth(value)
+    if small:
+        return value
+    left = mask * (right + around(value * mask) - weight * value)
+    h, w = area.shape
+    even = lambda m: cv2.copyMakeBorder(m, 0, h % 2, 0, w % 2, cv2.BORDER_CONSTANT)
+    half = lambda m: 4 * cv2.resize(even(m), ((w + 1) // 2, (h + 1) // 2), interpolation=cv2.INTER_AREA)
+    coarse_area = (half(area) > 0).astype(np.float32)
+    fix = _relax(np.zeros(coarse_area.shape + right.shape[2:], np.float32), half(left), half(pull), coarse_area)
+    value = value + mask * np.repeat(np.repeat(fix, 2, 0), 2, 1)[:h, :w]
+    for _ in range(2):
+        value = smooth(value)
+    return value
+
+
 class TeleaInpainter:
     name = "telea"
 
@@ -37,7 +61,7 @@ def halo(image, mask, avoid):
     others &= cv2.dilate(ink, square(5)) == 0
     any_ink = (ink > 0) | (avoid > 0)
     beyond = cv2.dilate(any_ink.astype(np.uint8), square(37)) == 0
-    if not ink.any() or beyond.sum() < 400:
+    if not ink.any() or beyond.sum() < 400 or TextureInpainter._is_drawn(image, any_ink):
         return mask
     source = image.astype(np.float32)
     near = (cv2.dilate(ink, square(35)) > 0) & ~any_ink
@@ -47,12 +71,17 @@ def halo(image, mask, avoid):
     # Ripples show in brightness. Colour is stored more coarsely and stains whole blocks.
     signs = [cv2.blur(np.abs(grey - cv2.blur(grey, (3, 3))), (5, 5)),
              np.abs(cv2.blur(away - grey[..., None], (5, 5))).max(2)]
-    odd = np.zeros(mask.shape, bool)
+    odd, usual_ripple = np.zeros(mask.shape, bool), np.percentile(signs[0][beyond], 50)
+    pattern = .3 * float(np.percentile(np.abs(cv2.blur(grey, (3, 3)))[beyond], 80))     # Hides weak stains
     for sign, reach in zip(signs, (17, 35)):
         usual = np.percentile(sign[beyond], (50, 97))
-        odd |= (sign > max(usual[1], 1.15 * usual[0]) + .15) & (cv2.dilate(ink, square(reach)) > 0)
+        odd |= (sign > max(usual[1], 1.15 * usual[0], pattern) + .15) & (cv2.dilate(ink, square(reach)) > 0)
+    # Anything far stronger than a ripple is a rule or a pattern that belongs to the page.
+    contrast = float(np.percentile(np.abs(grey[ink > 0]), 75))
+    own = (np.abs(grey) > max(.3 * contrast, 4 * usual_ripple)) & ~any_ink
+    own = cv2.dilate(own.astype(np.uint8), square(3)) > 0
     odd = cv2.morphologyEx((odd & ~any_ink | (ink > 0)).astype(np.uint8), cv2.MORPH_CLOSE, square(5)) > 0
-    odd = cv2.dilate(odd.astype(np.uint8), square(3)) > 0
+    odd = (cv2.dilate(odd.astype(np.uint8), square(3)) > 0) & ~own
     return np.where((odd & ~others) | (ink > 0), 255, 0).astype(np.uint8)
 
 
@@ -158,36 +187,86 @@ class TextureInpainter:
         detail = source - base
         if clean.sum() < 50:
             return np.clip(np.round(self._grain(base, detail, ~blocked)), 0, 255)
+        plain = clean
         rules, near = self._rules(source, base, hole, blocked, clean)
         if rules is not None:
             # Rules are carried on by themselves, then the paper is treated as if it had none.
-            source = source - rules
+            source, plain = source - rules, clean & ~near
             base = self._smooth(source, trust * ~near, sigma)
             detail = source - base
+        streaks = self._streaks(detail, trust * (plain | ~clean), plain, depth)
+        if streaks is not None:
+            # What fades towards the middle of a letter is made up from copied streaks.
+            strength = lambda where: float((streaks[where] ** 2).mean())
+            fade = np.sqrt(max(0, 1 - strength(hole) / max(strength(clean), 1e-3)))
+            base, detail, full = base + streaks, detail - streaks, detail - (1 - fade) * streaks
+        else:
+            full = detail
         spread = self._spread(detail @ GREY, clean)
-        feature = np.dstack([detail @ GREY, .5 * (detail[..., 0] - detail[..., 2]),
+        feature = np.dstack([full @ GREY, .5 * (full[..., 0] - full[..., 2]),
                              .25 * base.mean(2)]).astype(np.float32)
         # A strong pattern must line up, and hides the blocks of the compression.
         coarse = cv2.GaussianBlur(feature[..., 0], (0, 0), 1.5)[clean]
         if np.percentile(np.abs(coarse), 80) > max(1.6 * spread, 6 * jump):
             grid = 1
         shifts = self._shifts(feature, hole, blocked, clean, depth, grid, spread)
-        label = self._assign(feature, hole, blocked, clean, depth, shifts, spread)
-        # Copy, in the hole and a little around it, to learn how the light differs.
-        rim = cv2.dilate(hole.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
-        ys, xs = np.nonzero(rim)
-        shift = shifts[label[ys, xs]]
-        sy, sx = ys + shift[:, 0], xs + shift[:, 1]
-        good = (sy >= 0) & (sy < h) & (sx >= 0) & (sx < w)
-        good[good] = clean[sy[good], sx[good]]
-        out = self._grain(base, detail, clean) if (~good & hole[ys, xs]).any() else base.copy()
-        out[ys[good], xs[good]] = base[ys[good], xs[good]] + detail[sy[good], sx[good]]
-        ring = np.zeros(hole.shape, np.float32)
-        ring[ys[good], xs[good]] = 1
-        ring *= trust
-        if ring.any():
-            out += self._smooth(source - out, ring, 3.)
+        # Areas should be as rough as what surrounds them, neither smoother nor busier.
+        busy = [np.abs(feature[..., 0] - cv2.GaussianBlur(feature[..., 0], (0, 0), 1.5)), np.abs(feature[..., 0])]
+        busy = self._smooth(np.dstack(busy), trust == 1, max(4, .5 * depth))
+        field, g = self._assign(feature, np.log(busy + .3 * spread), hole, blocked, clean, depth, shifts, spread)
+        level, valid = self._level(detail, full, hole, trust, clean, shifts, field, g)
+        big = lambda m: np.repeat(np.repeat(m, g, 0), g, 1)[:h, :w]
+        ys, xs = np.nonzero(hole)
+        shift = shifts[big(field)[hole]]
+        sy, sx = np.clip(ys + shift[:, 0], 0, h - 1), np.clip(xs + shift[:, 1], 0, w - 1)
+        value = base[hole] + full[sy, sx] + big(level)[hole]
+        good = big(valid)[hole] & clean[sy, sx]
+        out = base.copy()
+        if not good.all():
+            value[~good] = self._grain(base, detail, clean)[hole][~good]
+        out[hole] = value
         return np.clip(np.round(out if rules is None else out + rules), 0, 255)
+
+    @staticmethod
+    def _level(detail, full, hole, trust, clean, shifts, field, g):
+        """Slow change of brightness that lets copied areas meet each other and the page evenly."""
+        h, w = hole.shape
+        H, W = field.shape
+        sigma = max(1., .8 * g)
+        seen = cv2.GaussianBlur(clean.astype(np.float32), (0, 0), sigma)
+        soft = cv2.GaussianBlur(full * clean[..., None], (0, 0), sigma) / np.maximum(seen, 1e-3)[..., None]
+        near = cv2.GaussianBlur(trust, (0, 0), sigma)
+        here = cv2.GaussianBlur(detail * trust[..., None], (0, 0), sigma) / np.maximum(near, 1e-3)[..., None]
+        gap = cv2.dilate(hole.astype(np.uint8), np.ones((g, g), np.uint8), anchor=(0, 0),
+                         borderType=cv2.BORDER_CONSTANT, borderValue=0)[::g, ::g]
+        y, x = np.mgrid[0:H, 0:W] * g
+
+        def taken(labels):
+            """What a label would bring to each cell, and whether it can."""
+            ty, tx = y + shifts[labels][..., 0], x + shifts[labels][..., 1]
+            fine = (ty >= 0) & (ty < h) & (tx >= 0) & (tx < w)
+            ty, tx = np.clip(ty, 0, h - 1), np.clip(tx, 0, w - 1)
+            return soft[ty, tx], fine & (seen[ty, tx] > .3)
+        copy, valid = taken(field)
+        area = (cv2.dilate(gap, np.ones((2 * (4 // g) + 1,) * 2, np.uint8)) > 0) & valid
+        pull = np.where(area & (gap == 0), trust[::g, ::g] * .4, 0).astype(np.float32)
+        right = (here[::g, ::g] - copy) * pull[..., None]
+        for axis in (0, 1):                    # Steps where two areas meet
+            a = tuple(slice(None, -1) if k == axis else slice(None) for k in (0, 1))
+            b = tuple(slice(1, None) if k == axis else slice(None) for k in (0, 1))
+            other = field.copy()
+            other[a], last = field[b], field.copy()
+            last[b] = field[a]
+            ahead, ok = taken(other)
+            behind, ok2 = taken(last)
+            meet = area[a] & area[b] & (field[a] != field[b]) & ok[a] & ok2[b]
+            step = np.where(meet[..., None], (copy[a] + behind[b] - ahead[a] - copy[b]) / 2, 0)
+            right[a] -= step
+            right[b] += step
+        level = np.zeros_like(right)
+        for _ in range(5):
+            level = _relax(level, right, pull, area.astype(np.float32))
+        return level, valid
 
     def _rules(self, source, base, hole, blocked, clean):
         """Straight thin lines, carried on through the gaps. Returns (their ink, where) or None."""
@@ -234,6 +313,9 @@ class TextureInpainter:
                 along = along + across * slope
                 along /= np.hypot(*along)
             else:
+                away = np.abs((px - middle[0]) * -along[1] + (py - middle[1]) * along[0])
+                if (away < 2.5).sum() < 2.5 * ((away > 2.5) & (away < 5)).sum():
+                    continue                   # One of many streaks, or not a line at all
                 for axis in (0, 1):            # Level rules need no resampling
                     if abs(along[1 - axis]) * max(h, w) < .7:
                         along = np.eye(2)[axis] * np.sign(along[axis])
@@ -253,18 +335,26 @@ class TextureInpainter:
                                                       borderMode=cv2.BORDER_REPLICATE)
                 strip = look(left, cv2.INTER_LINEAR)
                 seen = look(clean.astype(np.uint8), cv2.INTER_NEAREST) > 0
-                if seen[reach].sum() < span // 2:
-                    seen = look(known.astype(np.uint8), cv2.INTER_NEAREST) > 0
+                best = seen
+                seen = look(known.astype(np.uint8), cv2.INTER_NEAREST) > 0
                 tone = strip @ GREY
                 profile = np.array([np.median(v[s]) if s.sum() > 8 else 0 for v, s in zip(tone, seen)])
                 peak = int(np.abs(profile[reach-2:reach+3]).argmax()) + reach - 2
+                # A crease also has another shade on either side. Only the line itself counts.
+                slope = (np.arange(2 * reach + 1) - peak + 6) / 12
+                sides = [slice(peak - 7, peak - 4), slice(peak + 5, peak + 8)]
+                bridge = lambda v: v[sides[0]].mean(0) * (1 - slope).reshape(-1, *[1] * (v.ndim - 1)) \
+                    + v[sides[1]].mean(0) * slope.reshape(-1, *[1] * (v.ndim - 1))
+                profile = profile - bridge(profile)
+                strip = strip - bridge(strip).astype(np.float32)
+                tone = strip @ GREY
                 height = profile[peak]
                 if abs(height) < max(4, 1.5 * spread):
                     continue
-                faint = np.abs(profile) < max(.06 * abs(height), .4 * spread)
+                faint = np.abs(profile) < max(.08 * abs(height), .4 * spread)
                 a = peak - next((k for k in range(1, peak + 1) if faint[peak - k]), 99)
                 b = peak + next((k for k in range(1, 2 * reach + 1 - peak) if faint[peak + k]), 99)
-                if a < 0 or b > 2 * reach:     # An edge or a wide band, not a rule
+                if a < 0 or b > 2 * reach or b - a > 12:     # An edge or a wide band, not a rule
                     continue
                 present = (tone[peak] / height > .4) & seen[peak]
                 if present.sum() < 24:
@@ -277,9 +367,9 @@ class TextureInpainter:
                 # Where something crosses, the rule is as unknown as under a letter.
                 beside = np.abs(tone[[max(a - 1, 0), min(b + 1, 2 * reach)]]).max(0) > max(5, 4 * spread)
                 fine = inside & ~(np.convolve(beside, np.ones(5), "same") > 0)
-                weight = (seen & fine).astype(np.float32)
+                weight = np.where(seen & fine, np.where(best, 1, .1), 0).astype(np.float32)
                 weight[:, ~inside] = 0
-                if weight[peak].sum() < 12:
+                if weight[peak].sum() < 3:
                     continue
                 ink = self._lengthwise(strip, weight)
                 ink[:a + 1] = ink[b:] = 0
@@ -300,6 +390,56 @@ class TextureInpainter:
                 free &= np.abs((cols - corner[0]) * across[0] + (rows - corner[1]) * across[1] - peak) > (b - a) / 2 + 1
                 done += 1
         return (total, near) if done else nothing
+
+    @staticmethod
+    def _streaks(detail, trust, clean, depth):
+        """Wood grain, brushed metal and the like, drawn through the holes along their direction."""
+        h, w = clean.shape
+        grey = cv2.GaussianBlur(np.where(clean, detail @ GREY, 0), (0, 0), 1.)
+        inner = cv2.erode(clean.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
+        if inner.sum() < 500:
+            return None
+        gx, gy = (cv2.Sobel(grey, cv2.CV_32F, a, 1 - a)[inner] for a in (1, 0))
+        xx, yy, xy = float(gx @ gx), float(gy @ gy), float(gx @ gy)
+        if np.hypot(xx - yy, 2 * xy) < .3 * (xx + yy):
+            return None
+        turn = .5 * np.arctan2(2 * xy, xx - yy) + np.pi / 2
+        # Streaks have to outlast a letter, or drawing them on would be an invention.
+        far = 2 * depth + 8
+
+        def likeness(angle):
+            dx, dy = round(far * np.cos(angle)), round(far * np.sin(angle))
+            a = slice(max(0, -dy), h - max(0, dy)), slice(max(0, -dx), w - max(0, dx))
+            b = slice(max(0, dy), h - max(0, -dy)), slice(max(0, dx), w - max(0, -dx))
+            both = inner[a] & inner[b]
+            if both.sum() < 300:
+                return 0.
+            one, two = grey[a][both], grey[b][both]
+            return float((one * two).mean() / np.sqrt((one ** 2).mean() * (two ** 2).mean() + 1e-6))
+        like, turn = max((likeness(turn + d), turn + d) for d in np.radians((-3, -1.5, 0, 1.5, 3)))
+        if like < .3:
+            return None
+        turn = (turn + np.pi / 2) % np.pi - np.pi / 2
+        upright = abs(turn) > np.pi / 4
+        level = abs(turn - upright * np.sign(turn) * np.pi / 2) < .012
+        field, weight = detail * trust[..., None], trust
+        if not level:
+            size = int(np.hypot(h, w)) + 4
+            m = cv2.getRotationMatrix2D((w / 2, h / 2), np.degrees(turn), 1)
+            m[:, 2] += size / 2 - w / 2, size / 2 - h / 2
+            field, weight = (cv2.warpAffine(v, m, (size, size)) for v in (field, weight))
+        flip = level and upright
+        out, sure = np.zeros_like(field), np.zeros(weight.shape, np.float32)
+        sigma = 3.
+        while sigma < 6 * depth + 12:
+            blur = lambda v: cv2.GaussianBlur(v, (0, 0), sigmaX=.7 if flip else sigma, sigmaY=sigma if flip else .7,
+                                              borderType=cv2.BORDER_CONSTANT)
+            seen = blur(weight)
+            share = np.clip(seen * 2.5, 0, 1) * (1 - sure)
+            out += blur(field) * (share / np.maximum(seen, 1e-3))[..., None]
+            sure += share
+            sigma *= 2
+        return out if level else cv2.warpAffine(out, m, (w, h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
 
     @staticmethod
     def _lengthwise(strip, weight):
@@ -459,7 +599,7 @@ class TextureInpainter:
         fine = (grey - cv2.blur(grey, (3, 3)))[clean] * 1.06
         return max(.3, 1.4826 * float(np.median(np.abs(fine))))
 
-    def _assign(self, feature, hole, blocked, clean, depth, shifts, spread):
+    def _assign(self, feature, busy, hole, blocked, clean, depth, shifts, spread):
         """Give each pixel the shift that suits its surroundings and its neighbours best."""
         h, w = hole.shape
         g = 1 if depth < 2.5 else 2
@@ -480,6 +620,7 @@ class TextureInpainter:
         cells = np.nonzero(gap)
         noise = 2 * spread ** 2 + .1
         choice = np.arange(len(shifts))
+        rough = busy[cells[0] * g, cells[1] * g]
 
         def costs(choice, weight):
             near = cv2.GaussianBlur(weight, (0, 0), sigma) + 1e-4
@@ -498,6 +639,8 @@ class TextureInpainter:
                     miss[a:b, c:d] = np.where(ok[a:b, c:d] > 0, np.minimum(away, 30), 4)
                 table[n] = (cv2.GaussianBlur(miss * weight, (0, 0), sigma) / near)[cells]
                 table[n][ok[cells] == 0] = 1e6
+                y, x = np.clip(cells[0] * g + dy, 0, h - 1), np.clip(cells[1] * g + dx, 0, w - 1)
+                table[n] += 1.5 * np.abs(busy[y, x] - rough).sum(1)
             return table
 
         def settle(table, choice, rounds):
@@ -537,7 +680,7 @@ class TextureInpainter:
                                                   labelType=cv2.DIST_LABEL_PIXEL)
         names = np.zeros(int(zone.max()) + 1, np.int32)
         names[zone[cells]] = field[cells]
-        return np.repeat(np.repeat(names[zone], g, 0), g, 1)[:h, :w]
+        return names[zone], g
 
     @staticmethod
     def _grain(base, detail, good):
