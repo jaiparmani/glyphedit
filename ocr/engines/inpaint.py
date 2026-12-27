@@ -591,7 +591,7 @@ class TextureInpainter:
             found, edge = [], []
             # Along an edge or a stripe the surroundings go on unchanged.
             solid = cv2.erode((known > .2).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
-            if lattice == 1 and solid.sum() > 20:
+            if solid.sum() > 20:
                 gx, gy = cv2.Sobel(want, cv2.CV_32F, 1, 0)[solid], cv2.Sobel(want, cv2.CV_32F, 0, 1)[solid]
                 xx, yy, xy = float(gx @ gx), float(gy @ gy), float(gx @ gy)
                 if np.hypot(xx - yy, 2 * xy) > .6 * (xx + yy) and xx + yy > 40 * noise ** 2 * solid.sum():
@@ -698,9 +698,11 @@ class TextureInpainter:
 
         def settle(table, choice, rounds):
             best = table.argmin(0)
+            # Where nothing fits well, larger areas are better than a patchwork of near misses.
+            strain = 1 + float(np.median(table.min(0)))
             field = np.zeros((H, W), np.int32)
             for r in range(rounds):
-                force = .6 * min(1, (r + 1) / 3)
+                force = .6 * strain * min(1, (r + 1) / 3)
                 field[cells] = best + 1
                 total = np.empty_like(table)
                 for n in range(len(choice)):
