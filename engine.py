@@ -4,6 +4,7 @@ A page is read the way a viewer reads it: every drawn glyph gets a position, and
 lines whatever way the file cuts them up. An edit sets new glyph positions for a line, and only
 the instructions that draw that line are written again.
 """
+from bisect import bisect
 from hashlib import sha1
 from io import BytesIO
 from math import ceil, floor
@@ -607,7 +608,7 @@ class Model:
     def _group(self):
         """Join glyphs into regions, and regions that follow each other into pieces."""
         rows = []
-        self.walls = {}
+        self.walls, self.dots = {}, {}         # Glyphs of dotted leaders
 
         def joins(a, b):
             """Whether glyph `b` continues the text that ends with glyph `a`."""
@@ -628,15 +629,20 @@ class Model:
                 else:
                     rows.append([g])
         rows = [part for row in rows for part in self._columns(row)]
+        self.places = sorted((g.u + g.w / 2, g.show.v, g.show.d) for row in rows for g in row if g.text.strip())
         # Files may draw a line in any order, for example all bold words last.
         rows.sort(key=lambda r: (r[0].show.d, round(r[0].show.v, 1), r[0].u))
+        rows = [part for row in rows for part in self._dotted(row)]
         merged = []
         for row in rows:
-            if merged and joins(merged[-1][-1], row[0]) and not self._wall(merged[-1][-1], row[0]):
+            if merged and self.dots.get(merged[-1][0]) == self.dots.get(row[0]) and joins(merged[-1][-1], row[0]) and not self._wall(merged[-1][-1], row[0]) \
+                    and not self._raised(merged[-1][-1], row[0]):
                 merged[-1].extend(row)
             else:
                 merged.append(row)
         regions = [Region(r) for r in merged]
+        self.fills = [Piece([r]) for r in regions if r.glyphs[0] in self.dots]
+        regions = [r for r in regions if r.glyphs[0] not in self.dots]
         self.loose = [r for r in regions if not r.text]
         regions = [r for r in regions if r.text]
         self.regions, self.twins = [], {}
@@ -649,6 +655,28 @@ class Model:
             else:
                 self.regions.append(r)
         self._pieces()
+
+    def _dotted(self, row):
+        """Set dots apart that lead from one text to another, as in a list of contents."""
+        parts, k = [[]], 0
+        while k < len(row):
+            end = k
+            while end < len(row) and row[end].text in (".", " ", "\u00b7", "\u2026"):
+                end += 1
+            if sum(g.text != " " for g in row[k:end]) > 3:
+                self.dots.update(dict.fromkeys(row[k:end], True))
+                parts += [row[k:end], []]
+                k = end
+            else:
+                parts[-1].append(row[k])
+                k += 1
+        return [p for p in parts if p]
+
+    def _raised(self, a, b):
+        """Whether a small raised or lowered letter stands between two glyphs of a line."""
+        s = a.show
+        low, high = bisect(self.places, (a.u + a.w,)), bisect(self.places, (b.u,))
+        return any(d == s.d and .03 * s.em < abs(v - s.v) < .7 * s.em for _, v, d in self.places[low:high])
 
     def _limit(self, s, em):
         space = s.face.width(s.face.code(" ") or b"") / 1000 * s.per if s.face.code(" ") else 0
@@ -770,6 +798,25 @@ class Model:
                         -.1 * o.em < a - o.x1 < 1.2 * o.em or -.1 * o.em < o.x0 - b < 1.2 * o.em):
                     found.append(s)
         return found
+
+    def dotted(self, o):
+        """Small dots drawn as shapes beside a text: (dots in order, whether they are to its right)."""
+        dots = []
+        for s in self.shapes:
+            if s.kind != "image" and s.box[2] - s.box[0] < .3 * o.em and s.box[3] - s.box[1] < .3 * o.em:
+                a, b, top, foot = self.span(s, o)
+                if -.3 * o.em < top and foot < .35 * o.em:
+                    dots.append((a, b, s))
+        dots.sort(key=lambda t: t[:2])
+        for right in (True, False):
+            row = [t for t in dots if t[0] > o.x1 - .1 * o.em] if right else \
+                [t for t in reversed(dots) if t[1] < o.x0 + .1 * o.em]
+            if len(row) < 5 or abs(row[0][0] - o.x1 if right else o.x0 - row[0][1]) > 1.5 * o.em:
+                continue
+            step = abs(row[1][0] - row[0][0])
+            end = next((k for k in range(1, len(row)) if abs(abs(row[k][0] - row[k-1][0]) - step) > .1 * step), len(row))
+            if end > 4 and 0 < step < o.em:
+                yield row[:end], right
 
     def _grid(self, s):
         """Whether a rectangle has neighbours of its own height, as the cells of a table do."""
@@ -1158,6 +1205,31 @@ class Edit:
         for u in units:
             u.u += shift
         self.lines[p] = units
+        self._refill(p)
+
+    def _refill(self, p):
+        """Give dotted leaders beside a line more or fewer dots."""
+        a, b = self.extent(self.lines[p])
+        for f in self.model.fills:
+            em = p.em
+            if f.d != p.d or abs(f.v - p.v) > .1 * em or f in self.lines:
+                continue
+            row = [self.copy(u) for u in f.units]
+            dots = [u for u in row if not u.space]
+            step = median([y.u - x.u for x, y in zip(dots, dots[1:])])
+            right = -.1 * em < f.x0 - p.x1 < 1.5 * em
+            if not right and not -.1 * em < p.x0 - f.x1 < 1.5 * em:
+                continue
+            edge = b + f.x0 - p.x1 if right else a - (p.x0 - f.x1)
+            keep = [u for u in dots if (u.u > edge - .3 * step if right else u.u + u.w < edge + .3 * step)]
+            if len(keep) < 2:
+                raise ValueError("Text would run into the dots beside it.")
+            more = keep[0] if right else keep[-1]
+            while (more.u - step > edge - .3 * step) if right else (more.u + step + more.w < edge + .3 * step):
+                like, more = more, self._moved(more, f.main)
+                more.u = like.u - step if right else like.u + step
+                keep.insert(0, more) if right else keep.append(more)
+            self.lines[f] = keep
 
     def squeeze(self, p, units, excess, space, why="", quiet=False):
         """Tighten a line a little, as a typesetter would: word gaps first, then letters."""
@@ -1709,13 +1781,8 @@ class Writer:
                 a, b, *_ = self.model.span(s, p)
                 ends = self.edit.ends(p, a, b)
                 self._mark(s.box, 1)
-                ops = self.model.streams[s.path]["ops"]
                 if ends is None:
-                    alone = all(ops[k][1] in (b"re", b"m", b"l") for k in range(s.ops[0][0], s.op))
-                    if alone and s.op - s.ops[0][0] <= len(s.points):
-                        for k in range(s.ops[0][0], s.op):
-                            self.swap[s.path, k] = []
-                        self.swap[s.path, s.op] = []
+                    self._drop(s)
                     continue
                 da, db = ends[0] - a, ends[1] - b
                 if max(abs(da), abs(db)) < 1e-3:
@@ -1723,6 +1790,39 @@ class Writer:
                 self._move(s, p, lambda u: da if u - a < b - u else db)
             self._holes(p)
             self._leaders(p)
+            self._dots(p)
+
+    def _drop(self, s):
+        """Stop drawing a shape. Returns whether it stands alone in its instructions."""
+        ops = self.model.streams[s.path]["ops"]
+        first = s.ops[0][0]
+        if not all(ops[k][1] in (b"re", b"m", b"l", b"c", b"h") for k in range(first, s.op)) or \
+                sum(ops[k][1] in (b"re", b"m") for k in range(first, s.op)) > 1 or ops[first-1][1] in (b"re", b"l", b"c", b"h"):
+            return False
+        for k in range(first, s.op + 1):
+            self.swap[s.path, k] = []
+        return True
+
+    def _dots(self, p):
+        a, b = self.edit.extent(self.edit.lines[p])
+        for row, right in self.model.dotted(p):
+            step, first = abs(row[1][0] - row[0][0]), row[0]
+            edge = b + first[0] - p.x1 if right else a - (p.x0 - first[1])
+            for x0, x1, s in row:
+                self._mark(s.box, 1)
+                if (x0 < edge - .3 * step) if right else (x1 > edge + .3 * step):
+                    require(self._drop(s), "Text would overlap nearby content.")
+            s, more = first[2], []
+            count = floor((first[0] - edge if right else edge - first[1]) / step + .3)
+            ops = self.model.streams[s.path]["ops"]
+            for k in range(1, count + 1):      # The same dot again, one step further each time
+                if s.ops[0][1] != "re" or not self._drop(s):
+                    break
+                self._move(s, p, lambda u: -k * step if right else k * step)
+                more += self.swap.pop((s.path, s.ops[0][0])) + [ops[s.op]]
+            if more:
+                self.swap[s.path, s.ops[0][0]] = more + [ops[s.ops[0][0]]]
+                self.swap[s.path, s.op] = [ops[s.op]]
 
     def _leaders(self, p):
         """A dotted or plain rule that runs from the text to something else keeps its distance."""
@@ -2081,7 +2181,8 @@ def clash(before, page, edit, scale):
                 continue
             require((page.rect + (-.5, -.5, .5, .5)).contains(box), "Text would leave the page.")
             if any(s.kind == "image" and pdf.Rect(s.box).contains(box) for s in edit.model.shapes) or \
-                    p.d not in ((1, 0), (0, 1), (0, -1), (-1, 0)) or edit.model.decor(p) or edit.model.leaders(p):
+                    p.d not in ((1, 0), (0, 1), (0, -1), (-1, 0)) or edit.model.decor(p) or edit.model.leaders(p) or \
+                    p in edit.model.fills or len(edit.lines) > 1 or any(edit.model.dotted(p)):
                 continue
             part = before.crop((ceil(box.x0*scale), ceil(box.y0*scale), max(ceil(box.x0*scale) + 1, floor(box.x1*scale)),
                                 max(ceil(box.y0*scale) + 1, floor(box.y1*scale))))
