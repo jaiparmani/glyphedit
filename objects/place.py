@@ -160,6 +160,17 @@ def _rim(sides, edges, floor):
     return best
 
 
+def _steps_at(view, quad):
+    """Whether an upright box lies exactly on a change of colour along at least three sides."""
+    box = np.round(quad + .5).astype(int)
+    if np.abs(quad + .5 - box).max() > .05 or (box[0] != (box[3][0], box[1][1])).any():
+        return False
+    (x0, y0), (x1, y1) = box[0], box[2]
+    pairs = [(view[y0 - 1, x0:x1], view[y0, x0:x1]), (view[y1, x0:x1], view[y1 - 1, x0:x1]),
+             (view[y0:y1, x0 - 1], view[y0:y1, x0]), (view[y0:y1, x1], view[y0:y1, x1 - 1])]
+    return sum((np.abs(a - b).max(1) > .4).mean() > .8 and np.ptp(a, 0).max() < 1 for a, b in pairs) >= 3
+
+
 def _line_inside(view, inner, wide):
     """Whether a supposed rim is only the margin before the first line of a chart or table."""
     if inner is None:
@@ -228,6 +239,8 @@ def outline(image, quad, loose=False):
         if _line_inside(view, inner, depth):
             rim, inner, depth = None, None, 0.
     soft = np.median([e["soft"] for e in (inside if rim else chosen) if e])
+    if not loose and not rim and grain == 0 and _steps_at(view, q):
+        found, soft = q, .41                   # Drawn pages have exact edges, however faint
     inside = _corner(view, inner, floor, size - 2 * depth) if rim else 0.
     radius = _corner(view, found, floor, size)
     if rim and abs(radius - inside - depth) > max(3, .5 * depth):
