@@ -120,6 +120,7 @@ def _through(out, hole, valid):
         return out
     m, full, gap, rows, first, last, ((a, sa), (b, sb)) = turned(best[1])
     a[~sa], b[~sb] = b[~sa], a[~sb]
+    a, b = (cv2.GaussianBlur(v[:, None], (1, 15), sigmaX=1, sigmaY=2.5).reshape(v.shape) for v in (a, b))
     t = np.clip((col[None] - first[:, None]) / np.maximum(last - first, 1)[:, None], 0, 1)[..., None]
     row = (a[:, None] * (1 - t) + b[:, None] * t).astype(np.float32)
     keep = sa | sb
@@ -252,7 +253,7 @@ def find_dots(image, quad, soft):
             for s in (1, -1):
                 spot |= np.hypot(fx - s * a, fy - s * b) < 1.6 / n
         gains.append(np.sqrt((seen[spot] ** 2).sum() / max((full[spot] ** 2).sum(), 1e-6)))
-    dots.amount = float(np.median(gains)) if gains else .5
+    dots.amount = float(np.clip(np.median(gains), 0, 1.15)) if gains else .5
     return dots
 
 
@@ -365,7 +366,7 @@ def study(image, quad, spot=None, old=True):
     small = cv2.resize(image, None, fx=(k := min(1., 700 / max(image.shape[:2]))), fy=k,
                        interpolation=cv2.INTER_AREA).astype(np.float32)
     neutral = bool((image[..., 0] == image[..., 1]).all() and (image[..., 1] == image[..., 2]).all())
-    white, black, grey = _inks(image, crop, small, q, sheet, old, cam)
+    white, black, grey = _inks(image, crop, box[:2], small, q, sheet, old, cam)
     if clean:
         white, black, grey = np.full(3, 255.), np.zeros(3), 0.
     if neutral and not clean:
@@ -381,20 +382,50 @@ def _odd(rgb, tint):
     return c.max(-1) - c.min(-1)
 
 
-def _inks(image, crop, small, q, sheet, old, cam):
+def _stock(image, sheet, level, grain):
+    """White as printed on this page: the paper, unless that is itself a printed tint."""
+    x0, y0, x1, y1 = sheet.box
+    h, w = sheet.small.shape[:2]
+    small = cv2.resize(image[y0:y1, x0:x1], (w, h), interpolation=cv2.INTER_AREA).astype(np.float32)
+    rel = small / np.maximum(sheet.small, 1)
+    over = (rel @ LUMA) > 1.035 + .5 * grain / max(level @ LUMA, 1)
+    if over.mean() > .003:                     # White rims or boxes on the page
+        share = np.percentile(rel[over], 92, axis=0)
+        return np.minimum(level * share, 255)
+    strong = (level.max() - level.min()) / max(level.max(), 1)
+    pull = np.clip((strong - .14) / .12, 0, 1)  # No paper has a strong colour
+    return level + (level.max() * np.float32([1, .985, .95]) - level) * pull
+
+
+def _inks(image, crop, corner, small, q, sheet, old, cam):
     """White, black and how grey the print is."""
     grain = float(cam.noise.strength.max()) if cam.noise is not None else 0.
     level = np.float32(sheet.level)
     bright = _blur(small, .8)
     top = float(np.percentile(bright @ LUMA, 99))
     pale = level @ LUMA > max(95, .72 * top)   # Print on light paper, not on a dark page
-    whites = bright[(bright @ LUMA) >= np.percentile(bright @ LUMA, 98.5)].mean(0)
+    every = crop[::2, ::2].reshape(-1, 3).astype(np.float32)
+    light = every @ LUMA
+    whites = np.median(every[light >= np.percentile(light, 99.6)], 0) - .8 * grain
     white = level if pale else whites
-    # The darkest marks on the page are ink.
-    dark = (crop[::2, ::2] if crop.shape[0] > 900 else crop).reshape(-1, 3).astype(np.float32)
-    grey = dark @ LUMA
-    lows = dark[grey <= np.percentile(grey, .4)]
+    if pale:
+        white = _stock(image, sheet, level, grain)
+    # The darkest marks on the page are ink. The old picture's own colours say nothing about it.
+    away = np.ones(crop.shape[:2], np.uint8)
+    if old:
+        cv2.fillPoly(away, [np.round(q - corner).astype(np.int32)], 0)
+        away = cv2.erode(away, np.ones((9, 9), np.uint8))
+    dark = crop[away > 0][::2].astype(np.float32)
+    dark = dark if len(dark) > 2000 else crop.reshape(-1, 3).astype(np.float32)
+    shade = dark @ LUMA
+    lows = dark[shade <= np.percentile(shade, .4)]
     black = np.median(lows, 0) + .8 * grain
+    # Thin strokes never reach full black. Without a solid area, expect the ink to be darker.
+    solid = cv2.dilate(crop[::1] @ LUMA, np.ones((3, 3), np.uint8))[away > 0]
+    thin = np.clip((np.percentile(solid, .4) - black @ LUMA) / 40, 0, 1) if len(solid) else 1.
+    black = black * (1 - thin * np.clip(1 - .12 * (white @ LUMA) / max(black @ LUMA, 1), 0, .7))
+    tint = np.clip(white / max(white @ LUMA, 1), .8, 1.25)
+    black = .35 * black + .65 * tint * (black @ LUMA)
     if not pale and black @ LUMA > .8 * (level @ LUMA):
         black = level * .75
     contrast = (level if pale else whites) @ LUMA - black @ LUMA
