@@ -1,0 +1,294 @@
+"""Where exactly a printed picture ends: its true sides, corners, rims and softness."""
+from math import erf
+
+import cv2
+import numpy as np
+
+STEP = .5                                      # Sampling distance across a side, in pixels
+_X = np.linspace(-4, 4, 801)
+_RISE = np.array([.5 + .5 * erf(v / 2 ** .5) for v in _X])
+
+
+def rise(d, soft):
+    """Coverage of a blurred edge at signed distance `d`, positive inside."""
+    return np.interp(d / max(soft, .2), _X, _RISE).astype(np.float32)
+
+
+def lab(rgb):
+    return cv2.cvtColor(np.clip(rgb, 0, 255).astype(np.float32) / 255, cv2.COLOR_RGB2LAB)
+
+
+def _strip(image, a, b, out, near, far, smooth):
+    """Colours along lines across a side: rows run along it, columns from `near` inside to `far`."""
+    length = float(np.hypot(*(b - a)))
+    u = np.linspace(.03, .97, int(np.clip(length, 12, 360)), dtype=np.float32)
+    t = np.arange(-near, far + STEP, STEP, dtype=np.float32)
+    p = a + u[:, None, None] * (b - a) + t[None, :, None] * out
+    strip = cv2.remap(image, np.float32(p[..., 0]), np.float32(p[..., 1]), cv2.INTER_LINEAR,
+                      borderMode=cv2.BORDER_REPLICATE)
+    return u * length, t, cv2.GaussianBlur(strip, (1, smooth), 0)
+
+
+def _steps(strip):
+    """Strength of the change across the side, per pixel of distance."""
+    d = np.zeros(strip.shape[:2], np.float32)
+    d[:, 1:-1] = np.linalg.norm(strip[:, 2:] - strip[:, :-2], axis=2) / (2 * STEP)
+    return d
+
+
+def _tops(steps, floor):
+    """Local maxima above `floor`."""
+    top = np.zeros(steps.shape, bool)
+    top[:, 1:-1] = (steps[:, 1:-1] >= steps[:, :-2]) & (steps[:, 1:-1] > steps[:, 2:])
+    return top & (steps > floor)
+
+
+def _refined(steps, t, row, col):
+    a, b, c = steps[row, col - 1], steps[row, col], steps[row, col + 1]
+    return t[col] + STEP * .5 * (a - c) / np.where(np.abs(a - 2 * b + c) < 1e-6, 1, a - 2 * b + c)
+
+
+def _lines(u, v, rows, length, most=5):
+    """Straight lines v = k * u + m that many rows agree on: [(k, m, members)]."""
+    found, left = [], np.ones(len(u), bool)
+    slopes = np.linspace(-.06, .06, 2 * int(np.clip(length * .05, 12, 60)) + 1)
+    total = rows.max() + 1 if len(rows) else 0
+    while len(found) < most and left.sum() > 5:
+        at = np.flatnonzero(left)
+        cells = np.round((v[at] - slopes[:, None] * (u[at] - length / 2)) * 2).astype(int)
+        cells -= cells.min()
+        wide = cells.max() + 3
+        votes = np.bincount((cells + 1 + np.arange(len(slopes))[:, None] * wide).ravel(),
+                            minlength=len(slopes) * wide).reshape(len(slopes), -1)
+        votes = votes[:, :-2] + votes[:, 1:-1] + votes[:, 2:]
+        n, c = np.unravel_index(votes.argmax(), votes.shape)
+        k = slopes[n]
+        middle = (np.median(v[at][np.abs(cells[n] - c) <= 1]))
+        middle -= k * (np.median(u[at][np.abs(cells[n] - c) <= 1]) - length / 2)
+        m = middle - k * length / 2
+        for _ in range(3):
+            near = left & (np.abs(k * u + m - v) < .8)
+            if near.sum() < 5 or np.ptp(u[near]) < .2 * length:
+                break
+            k, m = np.polyfit(u[near], v[near], 1)
+        near = left & (np.abs(k * u + m - v) < .8)
+        if len(np.unique(rows[near])) < .3 * total:
+            break
+        found.append((float(k), float(m), near))
+        left &= np.abs(k * u + m - v) > 1.2
+    return found
+
+
+def _crossing(sides):
+    """Corners from four lines, each a point and a direction."""
+    out = []
+    for i in range(4):
+        (p, d), (q, e) = sides[i - 1], sides[i]
+        cross = d[0] * e[1] - d[1] * e[0]
+        if abs(cross) < 1e-6 * np.hypot(*d) * np.hypot(*e):
+            return None
+        s = ((q - p)[0] * e[1] - (q - p)[1] * e[0]) / cross
+        out.append(p + s * d)
+    return np.array(out)
+
+
+def _outward(quad, side):
+    a, b = quad[side], quad[(side + 1) % 4]
+    n = np.array([(b - a)[1], -(b - a)[0]]) / max(1e-6, np.hypot(*(b - a)))
+    return n if n @ ((a + b) / 2 - quad.mean(0)) > 0 else -n
+
+
+def _sides(image, quad, near, far, floor, smooth):
+    """Every straight edge along each side, outermost first, as dicts."""
+    out = []
+    for s in range(4):
+        a, b, n = quad[s], quad[(s + 1) % 4], _outward(quad, s)
+        length = float(np.hypot(*(b - a)))
+        u, t, strip = _strip(image, a, b, n, near, far, smooth)
+        steps = _steps(strip)
+        rows, cols = np.nonzero(_tops(steps, np.maximum(floor, .1 * np.percentile(steps, 98))))
+        v = _refined(steps, t, rows, cols)
+        side = []
+        for k, m, near_by in _lines(u[rows], v, rows, length):
+            r, c = rows[near_by], cols[near_by]
+            window = steps[r[:, None], np.clip(c[:, None] + np.arange(-7, 8), 0, len(t) - 1)].mean(0)
+            window = np.maximum(window - min(window[:2].mean(), window[-2:].mean()), 0)
+            side.append(dict(
+                at=m + k * length / 2, line=(a + n * m, (b - a) / length + n * k),
+                share=len(np.unique(r)) / len(u), force=float(np.median(steps[r, c])),
+                soft=window.sum() * STEP / max(window.max(), 1e-6) / 2.5066,
+                # Colour just inside and outside of the edge, for telling rims from pictures
+                tone=lambda d, k=k, m=m, strip=strip, u=u, t=t: _tone(strip, u, t, k, m, d)))
+        out.append(sorted(side, key=lambda e: -e["at"]))
+    return out
+
+
+def _tone(strip, u, t, k, m, d):
+    """Colour, and its variation along the side, at distance `d` inside an edge."""
+    cols = np.clip(np.round((k * u + m - d - t[0]) / STEP).astype(int), 0, strip.shape[1] - 1)
+    colours = strip[np.arange(len(u)), cols]
+    middle = np.median(colours, 0)
+    return middle, float(np.percentile(np.linalg.norm(colours - middle, axis=1), 70))
+
+
+def _edge(side, sharp):
+    """The picture's own edge: the outermost clear one. A shadow's outline is faint and soft."""
+    most = max((e["force"] for e in side), default=0)
+    clear = [e for e in side if e["share"] > .4 and e["force"] > .5 * most and
+             e["soft"] < 1.7 * sharp + .3]
+    return clear[0] if clear else side[0] if side else None
+
+
+def _rim(sides, edges, floor):
+    """The deepest pair of edges at one distance on at least three sides: (pairs, depth)."""
+    best = None
+    pairs = [[(o, i) for o in side for i in side if o["at"] - i["at"] > 1.4 and
+              o["at"] > edge["at"] - .8] for side, edge in zip(sides, edges)]
+    for depth in sorted({round(o["at"] - i["at"], 1) for p in pairs for o, i in p}):
+        slack = max(.8, .12 * depth)
+        pick = [min((p for p in side if abs(p[0]["at"] - p[1]["at"] - depth) < slack),
+                    key=lambda p: -min(p[0]["share"], p[1]["share"]), default=None) for side in pairs]
+        sure = [p for p in pick if p]
+        if len(sure) < 3 or np.mean([min(o["share"], i["share"]) for o, i in sure]) < .45:
+            continue
+        tones = [o["tone"](depth / 2) for o, _ in sure]
+        colours = np.array([c for c, _ in tones]) * (.5, 1, 1)
+        if np.linalg.norm(np.ptp(colours, 0)) > 14 or np.median([v for _, v in tones]) > 1.4 * floor:
+            continue                           # A rim has one colour, a picture seldom does
+        if best is None or np.mean([i["at"] for _, i in sure]) < best[3] - .5:
+            best = pick, depth, len(sure), np.mean([i["at"] for _, i in sure])
+    return best
+
+
+def outline(image, quad, loose=False):
+    """Measure the picture inside `quad`: dict(quad, inner, radius, oval, soft), or None.
+
+    `quad` is where the print starts, `inner` where the picture inside a rim or keyline starts;
+    `radius` and `inside` are the rounding of their corners.
+    """
+    q = np.asarray(quad, float)
+    w, h = np.hypot(*(q[1] - q[0])), np.hypot(*(q[3] - q[0]))
+    short = min(w, h)
+    if short < 12:
+        return None
+    far = float(np.clip(short * (.08 if loose else .035), 5, 40 if loose else 12))
+    near = float(np.clip(short * (.12 if loose else .05), 6, 60 if loose else 14))
+    pad = int(far) + 4
+    x0, y0 = np.maximum(0, np.floor(q.min(0)).astype(int) - pad)
+    x1, y1 = np.ceil(q.max(0)).astype(int) + pad
+    view = lab(image[y0:y1, x0:x1])
+    if min(view.shape[:2]) < 8:
+        return None
+    q = q - (x0, y0) - .5                      # Page corners to pixel centres
+    around = np.ones(view.shape[:2], np.uint8)  # Grain of the paper: dots in the print are no grain
+    cv2.fillPoly(around, [np.round(q.mean(0) + (q - q.mean(0)) * (1 + 6 / short)).astype(np.int32)], 0)
+    change = np.abs(view[:, 1:, 0] - view[:, :-1, 0])
+    outside = change[around[:, 1:] > 0]
+    grain = float(np.median(outside if outside.size > 50 else change)) * 1.05
+    floor = max(2.5, 3.2 * grain)
+    for smooth in (3, 15):                     # Print dots need more averaging along the side
+        sides = _sides(view, q, near, far, floor, smooth)
+        if sum(map(bool, sides)) >= 3:
+            break
+    sharp = min((e["soft"] for side in sides for e in side if e["share"] > .6), default=1)
+    chosen, inside = [_edge(side, sharp) for side in sides], [None] * 4
+    rim = _rim(sides, chosen, floor)
+    if rim:
+        chosen = [p[0] if p else e for p, e in zip(rim[0], chosen)]
+        inside = [p and p[1] for p in rim[0]]
+    lines = [e["line"] if e else (q[i], q[(i + 1) % 4] - q[i]) for i, e in enumerate(chosen)]
+    found = _crossing(lines)
+    if sum(e is not None for e in chosen) < 3 or found is None or \
+            np.hypot(*(found - q).T).max() > 1.6 * max(near, far):
+        oval = _oval(view, q, floor)
+        if oval is None:
+            return None
+        oval["quad"] = (oval["quad"] + (x0, y0) + .5).round(3).tolist()
+        return oval
+    size = min(np.hypot(*(found[1] - found[0])), np.hypot(*(found[3] - found[0])))
+    inner, depth = None, 0.
+    if rim:
+        depth = float(rim[1])
+        inner = _crossing([e["line"] if e else (lines[i][0] - _outward(q, i) * depth, lines[i][1])
+                           for i, e in enumerate(inside)])
+    soft = np.median([e["soft"] for e in (inside if rim else chosen) if e])
+    move = lambda c: None if c is None else (c + (x0, y0) + .5).round(3).tolist()
+    return dict(quad=move(found), inner=move(inner), depth=round(depth, 2),
+                radius=round(_corner(view, found, floor, size), 2),
+                inside=round(_corner(view, inner, floor, size - 2 * depth), 2) if rim else 0.,
+                oval=False, soft=round(float(np.clip(soft, .3, 4)), 3))
+
+
+def _corner(view, quad, floor, size):
+    """Radius of rounded corners, or 0: where the edge runs on arcs and not on into the corners."""
+    soft = cv2.GaussianBlur(view, (0, 0), .8)
+    slope = np.sqrt((cv2.Sobel(soft, cv2.CV_32F, 1, 0, ksize=1) ** 2 +
+                     cv2.Sobel(soft, cv2.CV_32F, 0, 1, ksize=1) ** 2).sum(2)) / 2
+    near = lambda p: cv2.remap(slope, np.float32(p[..., 0]), np.float32(p[..., 1]), cv2.INTER_LINEAR,
+                               borderMode=cv2.BORDER_REPLICATE)
+    radii = np.arange(4, min(.5 * size, 160), .5)
+    if not len(radii):
+        return 0.
+    turn = np.radians([20, 32, 45, 58, 70])
+    arcs, straight = [], []
+    for i in range(4):
+        u, v = quad[i - 1] - quad[i], quad[(i + 1) % 4] - quad[i]
+        u, v = u / np.hypot(*u), v / np.hypot(*v)
+        along = (1 - np.cos(turn))[:, None] * u + (1 - np.sin(turn))[:, None] * v
+        arcs.append(near(quad[i] + radii[:, None, None] * along))
+        lines = np.concatenate([np.outer((.08, .16, .26), u), np.outer((.08, .16, .26), v)])
+        straight.append(near(quad[i] + radii[:, None, None] * lines))
+    arcs, straight = np.median(arcs, 2), np.median(straight, 2)
+    score = np.convolve(np.pad(np.median(arcs, 0), 1, "edge"), (.25, .5, .25), "valid") - \
+        np.median(straight, 0)
+    best = int(score.argmax())
+    sure = arcs[:, best] > np.maximum(floor * .5, 1.8 * straight[:, best])
+    return float(radii[best]) if sure.sum() >= 3 else 0.
+
+
+def _oval(view, quad, floor):
+    """An ellipse that touches the four sides."""
+    c = quad.mean(0)
+    u, v = (quad[1] - quad[0]) / 2, (quad[3] - quad[0]) / 2
+    angle = np.linspace(0, 2 * np.pi, 180, endpoint=False)
+    rim = np.cos(angle)[:, None] * u + np.sin(angle)[:, None] * v
+    t = np.arange(.82, 1.1, .5 / max(8, min(np.hypot(*u), np.hypot(*v))), dtype=np.float32)
+    p = c + t[None, :, None] * rim[:, None]
+    strip = cv2.remap(view, np.float32(p[..., 0]), np.float32(p[..., 1]), cv2.INTER_LINEAR,
+                      borderMode=cv2.BORDER_REPLICATE)
+    steps = _steps(strip)
+    tops = _tops(steps, np.maximum(floor, .4 * steps.max(1))[:, None])
+    good = tops.any(1)
+    if good.mean() < .6:
+        return None
+    last = tops.shape[1] - 1 - tops[:, ::-1].argmax(1)
+    at = np.median(t[last[good]])
+    if (np.abs(t[last[good]] - at) * min(np.hypot(*u), np.hypot(*v)) < 1.6).mean() < .7:
+        return None
+    box = np.array([c - at * u - at * v, c + at * u - at * v, c + at * u + at * v, c - at * u + at * v])
+    return dict(quad=box, inner=None, radius=0., depth=0., inside=0., oval=True, soft=.8)
+
+
+def depth(quad, radius, oval, box):
+    """Signed distance to the outline for every pixel of `box`, positive inside."""
+    x0, y0, x1, y1 = box
+    q = np.asarray(quad, np.float64)
+    x = np.arange(x0, x1, dtype=np.float32)[None] + .5
+    y = np.arange(y0, y1, dtype=np.float32)[:, None] + .5
+    if oval:
+        c, u, v = q.mean(0), (q[1] - q[0]) / 2, (q[3] - q[0]) / 2
+        back = np.linalg.inv(np.array([u, v]))
+        px, py = x - np.float32(c[0]), y - np.float32(c[1])
+        a = px * np.float32(back[0, 0]) + py * np.float32(back[1, 0])
+        b = px * np.float32(back[0, 1]) + py * np.float32(back[1, 1])
+        r = np.sqrt(a * a + b * b) + 1e-6
+        gx, gy = (a * back[0, 0] + b * back[0, 1]) / r, (a * back[1, 0] + b * back[1, 1]) / r
+        return ((1 - r) / np.maximum(np.sqrt(gx * gx + gy * gy), 1e-6)).astype(np.float32)
+    low, over = None, None
+    for s in range(4):
+        n = _outward(q, s)
+        d = np.float32(n @ q[s]) - (x * np.float32(n[0]) + y * np.float32(n[1]))
+        low = d if low is None else np.minimum(low, d)
+        e = np.maximum(radius - d, 0) ** 2
+        over = e if over is None else over + e
+    return np.where(low < radius, radius - np.sqrt(over), low).astype(np.float32)
