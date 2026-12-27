@@ -15,7 +15,8 @@ from pypdf.generic import NumberObject, TextStringObject
 from engine import MAX_PAGE
 from ocr import registry
 
-from . import assets, native, regions
+from . import assets, blend, native, regions
+from . import place as places
 from .model import FITS, FULL, PageObject, affine, apply, fit_crop, placement, sides, tidy
 
 LABEL = "Edited with GlyphEdit: an image on this page was changed."
@@ -32,6 +33,7 @@ class Objects:
     def __init__(self, doc, cache, lists):
         self.doc, self.cache, self.lists = doc, cache, lists
         self.assets = doc.folder / "assets"
+        self.drawn = {}                        # Recent pictures as printed on their page
 
     # Source --------------------------------------------------------------------------------
 
@@ -243,6 +245,7 @@ class Objects:
         o.quad, o.crop, o.fit = e["quad"], e["crop"], e["fit"]
         o.flip_h, o.flip_v, o.opacity = e["flip_h"], e["flip_v"], e["opacity"]
         o.visible, o.asset, o.stroke = not e["hidden"], e["asset"], e.get("stroke")
+        o.blend = e.get("blend", False)        # Documents saved earlier keep their look
         if e["asset"]:
             meta = assets.read(self.assets, e["asset"])
             o.source = {k: meta[k] for k in ("width", "height", "format", "bytes", "alpha", "dpi",
@@ -291,11 +294,12 @@ class Objects:
         info = self.doc.page(n)
         e = dict(id=o.id, page=n, type=o.type, origin=o.origin, quad=o.quad, crop=o.crop,
                  fit=o.fit, flip_h=o.flip_h, flip_v=o.flip_v, opacity=o.opacity,
-                 hidden=not o.visible, asset=o.asset, base_quad=o.base_quad, digest=o.digest)
+                 hidden=not o.visible, asset=o.asset, base_quad=o.base_quad, digest=o.digest,
+                 blend=o.blend)
         if o.stroke:
             e["stroke"] = o.stroke
         old = self.edits(n).get(f"{n}:{o.id}", {})
-        for key in ("from", "patch", "time"):
+        for key in ("from", "patch", "spot", "time"):
             if key in old:
                 e[key] = old[key]
         fresh = values.get("asset") is not None and values["asset"] != o.asset
@@ -357,6 +361,8 @@ class Objects:
             e = self._checked(m, t, values)
             if t.origin in ("vision", "manual") and "patch" not in e:
                 e["patch"] = self._patch(m, t.base_quad)
+            if t.origin in ("vision", "manual") and "spot" not in e and e["blend"]:
+                e["spot"] = places.outline(self.doc.original(m), t.base_quad, t.origin == "manual")
             changed[f"{m}:{t.id}"] = self._stamp(e)
         self._push(self._label(o, values, len(targets)), n, changed)
         return o.id
@@ -415,9 +421,22 @@ class Objects:
         if ((np.abs(a - b).max(2) > 40) & (touched == 0)).sum() > 12:
             raise ValueError("This change would alter other parts of the page, so it was not made.")
 
-    @staticmethod
-    def _extent(e):
+    def _swaps(self, e):
+        """Whether a new picture simply takes the printed one's place, so its surroundings stay."""
+        return bool(e.get("blend") and e.get("asset") and e.get("spot") and not e["hidden"] and
+                    e["opacity"] > .999 and min(e["crop"]) > -1e-4 and max(e["crop"]) < 1 + 1e-4 and
+                    np.abs(np.subtract(e["quad"], e["base_quad"])).max() < .6 and
+                    not assets.read(self.assets, e["asset"])["alpha"])
+
+    def _extent(self, e):
+        if self._swaps(e):
+            x0, y0, x1, y1 = blend.bounds(e["spot"]["quad"])
+            r = 3 * e["spot"]["soft"] + 2
+            return [[[x0 - r, y0 - r], [x1 + r, y0 - r], [x1 + r, y1 + r], [x0 - r, y1 + r]]]
         quads = [e["quad"]]
+        if e.get("blend"):
+            q = np.asarray(e["quad"], float)
+            quads.append(q.mean(0) + (q - q.mean(0)) * (1 + 24 / min(sides(q))))
         if e.get("base_quad"):
             quads.append(e["base_quad"])
         if e.get("patch"):
@@ -431,7 +450,7 @@ class Objects:
         return quads
 
     def add(self, n, kind, quad=None, asset=None, copy=None, points=None, color="#111111",
-            width=3.0, opacity=1.0, fit="contain"):
+            width=3.0, opacity=1.0, fit="contain", blend=True):
         """Add a picture, a copy of one, a drawing, or mark a missed picture on a scan."""
         self._guard(n)
         info = self.doc.page(n)
@@ -439,7 +458,7 @@ class Objects:
         oid = f"a{uuid.uuid4().hex[:8]}"
         plain = dict(id=oid, page=n, type="image", origin="added", crop=list(FULL), fit="custom",
                      flip_h=False, flip_v=False, opacity=1.0, hidden=False, asset=None,
-                     base_quad=None, digest=None)
+                     base_quad=None, digest=None, blend=blend)
         if kind == "region":
             return self._mark(n, quad)
         if kind == "drawing":
@@ -464,7 +483,7 @@ class Objects:
             step = .03 * min(info["width"], info["height"])
             e = {**plain, "type": source.type, "crop": source.crop, "fit": source.fit,
                  "flip_h": source.flip_h, "flip_v": source.flip_v, "opacity": source.opacity,
-                 "asset": source.asset, "digest": source.digest,
+                 "asset": source.asset, "digest": source.digest, "blend": source.blend,
                  "quad": _round(quad if quad is not None else np.asarray(source.quad) + step)}
             if source.stroke:
                 e["stroke"] = source.stroke
@@ -474,7 +493,7 @@ class Objects:
         else:
             meta = assets.read(self.assets, asset)
             o = PageObject(oid, "image", n, quad, "added", crop=list(FULL), asset=asset,
-                           source=meta)
+                           source=meta, blend=blend)
             e = {**plain, **self._checked(n, o, dict(quad=quad, asset=asset, fit=fit)),
                  "base_quad": None}
             label = "Added image"
@@ -539,6 +558,13 @@ class Objects:
                 embedded[key] = assets.embed(opened, self.assets, key)
             return f"{embedded[key]} 0 R"
 
+        def laid(walker, pixels, box):
+            """Page pixels drawn exactly where they belong."""
+            x0, y0, x1, y1 = box
+            m = native.picture_matrix([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], FULL, False, False, back)
+            ref = assets.embed_pixels(opened, pixels)
+            return [([], b"q"), *drawn(walker, walker.name("/XObject", f"{ref} 0 R"), m), ([], b"Q")]
+
         def polygon(points):
             return [*native.outline(apply(points, back)), ([], b"W"), ([], b"n")]
 
@@ -552,6 +578,9 @@ class Objects:
 
         def content(walker, e, alpha=1.0):
             """Instructions for a picture in its frame, from a clean graphics state."""
+            if e["origin"] != "native" and self._blends(n, e):
+                made = self.rendition(n, e)
+                return laid(walker, *made) if made else []
             clip = polygon(e["quad"]) if self._cuts(e["crop"]) or not e["asset"] else []
             start = [([], b"q"), *clip, *faded(walker, alpha * e["opacity"])]
             shape = (e["quad"], e["crop"], e["flip_h"], e["flip_v"])
@@ -609,6 +638,8 @@ class Objects:
             def draw(_, walker):
                 out = []
                 for e in items:                # Cover every old place before drawing anything
+                    if self._swaps(e):
+                        continue
                     x0, y0, x1, y1 = e["patch"]["box"]
                     m = native.picture_matrix([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], FULL,
                                               False, False, back)
@@ -672,6 +703,41 @@ class Objects:
         opened.xref_set_key(page.xref, "Resources", walker.resource_text())
         return opened
 
+    def _blends(self, n, e):
+        """Whether a picture is printed into a scan or photo instead of laid on top."""
+        return bool(e.get("blend") and e["type"] == "image" and e.get("asset") and
+                    self._host(n) is not None)
+
+    def look(self, n, quad, spot, old):
+        """How page `n` renders a picture at `quad`."""
+        key = json.dumps([_round(quad), spot and spot["quad"], old])
+        return self.cache.get(self._key("look", n, key),
+                              lambda: blend.study(self.doc.original(n), quad, spot, old))
+
+    def rendition(self, n, e):
+        """A picture as this page would show it: (RGBA, page box). None when it is off the page."""
+        key = json.dumps([n] + [e.get(k) for k in ("quad", "crop", "fit", "flip_h", "flip_v", "opacity",
+                                                   "asset", "from", "base_quad", "spot")])
+        if key in self.drawn:
+            self.drawn[key] = self.drawn.pop(key)
+            return self.drawn[key]
+        image, spot, base = self.doc.original(n), e.get("spot"), e.get("base_quad")
+        art = assets.picture(self.assets, e["asset"])
+        if self._swaps(e):
+            made = blend.replace(image, self.look(n, base, spot, True), art, e, spot)
+        else:
+            look = self.look(n, base or e["quad"], spot, base is not None)
+            if base is not None:
+                look = look.moved(image, e["quad"])
+            shape = e["quad"] if spot is None else \
+                blend.mapped(spot["inner"] or spot["quad"], base, e["quad"])
+            made = blend.place(shape, look, art, e, spot, image.shape)
+        self.drawn[key] = made
+        while len(self.drawn) > 1 and (len(self.drawn) > 24 or sum(
+                m[0].nbytes for m in self.drawn.values() if m) > 250e6):
+            del self.drawn[next(iter(self.drawn))]
+        return made
+
     @staticmethod
     def _cuts(crop):
         x0, y0, x1, y1 = crop
@@ -714,10 +780,15 @@ class Objects:
         if exact:
             return shown
         touched = np.zeros(shown.shape[:2], np.uint8)
+        exactly = np.zeros_like(touched)
         for e in edits.values():
+            if self._swaps(e):                 # Known to the pixel
+                pixels, (x0, y0, x1, y1) = self.rendition(n, e)
+                exactly[y0:y1, x0:x1] |= (pixels[..., 3] > 0).astype(np.uint8)
+                continue
             for quad in self._extent(e):
                 cv2.fillPoly(touched, [np.round(np.asarray(quad, float)).astype(np.int32)], 1)
-        touched = cv2.dilate(touched, np.ones((5, 5), np.uint8)) > 0
+        touched = (cv2.dilate(touched, np.ones((5, 5), np.uint8)) | exactly) > 0
         return np.where(touched[..., None], shown, original)
 
     # Pixels of one picture ------------------------------------------------------------------

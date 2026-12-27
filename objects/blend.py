@@ -3,7 +3,8 @@
 Everything is measured from the page: its light, paper, ink, softness, print dots, grain and
 compression. Pages without grain and blur, such as screenshots, get the clean picture.
 """
-from dataclasses import dataclass, field
+import dataclasses
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
@@ -12,7 +13,7 @@ from PIL import Image
 from ocr import camera
 
 from .model import affine, sides
-from .place import _outward, depth, lab, rise
+from .place import depth, rise
 
 LUMA = camera.LUMA
 GAMMA = 2.2
@@ -300,6 +301,13 @@ class Look:
     origin: tuple                              # Where the crop the camera saw begins
     dots: Dots | None = None
     seed: int = 7
+
+    def moved(self, image, quad):
+        """The same inks under the light, and on the paper, of another place."""
+        now = paper(image, quad, False)
+        change = now.level / np.maximum(self.paper.level, 1) if now.known and self.paper.known and \
+            now.level.mean() > 95 else np.ones(3)
+        return dataclasses.replace(self, paper=now, white=np.minimum(self.white * change, 255), dots=self.dots)
 
     def tone(self, rgb, light):
         """Print a picture: its white becomes paper, its black becomes ink, under the page's light."""

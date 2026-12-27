@@ -26,6 +26,7 @@ class PageObject:
     flip_h: bool = False
     flip_v: bool = False
     opacity: float = 1.0
+    blend: bool = True              # Print a new picture like the rest of a scanned page
     asset: str | None = None        # Replacement picture, if any
     source: dict = field(default_factory=dict)
     digest: str | None = None       # Equal for repeated uses of one picture
