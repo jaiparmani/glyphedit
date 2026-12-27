@@ -221,19 +221,44 @@ class TextureInpainter:
         # Areas should be as rough as what surrounds them, neither smoother nor busier.
         busy = [np.abs(feature[..., 0] - cv2.GaussianBlur(feature[..., 0], (0, 0), 1.5)), np.abs(feature[..., 0])]
         busy = self._smooth(np.dstack(busy), trust == 1, max(4, .5 * depth))
-        field, g = self._assign(feature, np.log(busy + .3 * spread), hole, blocked, clean, depth, shifts, spread)
-        level, valid = self._level(detail, full, hole, trust, clean, shifts, field, g)
+        field, g, strain = self._assign(feature, np.log(busy + .3 * spread), hole, blocked, clean, depth, shifts, spread)
+        level = self._level(detail, full, hole, trust, clean, shifts, field, g)
         big = lambda m: np.repeat(np.repeat(m, g, 0), g, 1)[:h, :w]
-        ys, xs = np.nonzero(hole)
-        shift = shifts[big(field)[hole]]
-        sy, sx = np.clip(ys + shift[:, 0], 0, h - 1), np.clip(xs + shift[:, 1], 0, w - 1)
-        value = base[hole] + full[sy, sx] + big(level)[hole]
-        good = big(valid)[hole] & clean[sy, sx]
+        # Grain hides a clean cut. A strong pattern does not, so there the areas fade into each other.
+        fade = 2 * int(np.clip(1.5 * np.log2(max(strain, 1)), 0, 4)) + 1
+        value, share = self._gather(full, clean, hole, shifts, big(field), fade)
+        level = big(level)
+        value += (cv2.blur(level, (fade, fade)) if fade > 1 else level)[hole]
         out = base.copy()
-        if not good.all():
-            value[~good] = self._grain(base, detail, clean)[hole][~good]
-        out[hole] = value
+        out[hole] += value
+        poor = share < .05
+        if poor.any():
+            out[hole] = np.where(poor[:, None], self._grain(base, detail, clean)[hole], out[hole])
         return np.clip(np.round(out if rules is None else out + rules), 0, 255)
+
+    @staticmethod
+    def _gather(full, clean, hole, shifts, field, fade):
+        """The pixels that the shifts point to, and how much of each was there to copy."""
+        h, w = hole.shape
+        ys, xs = np.nonzero(hole)
+
+        def taken(k, y, x):
+            y, x = y + shifts[k][..., 0], x + shifts[k][..., 1]
+            fine = (y >= 0) & (y < h) & (x >= 0) & (x < w)
+            y, x = np.clip(y, 0, h - 1), np.clip(x, 0, w - 1)
+            return full[y, x], fine & clean[y, x]
+        if fade == 1:
+            value, fine = taken(field[hole], ys, xs)
+            return value, fine.astype(np.float32)
+        value, share = np.zeros((len(ys), 3), np.float32), np.zeros(len(ys), np.float32)
+        for k in np.unique(field[hole]):
+            part = cv2.blur((field == k).astype(np.float32), (fade, fade))[hole]
+            on = np.flatnonzero(part > .001)
+            pixels, fine = taken(k, ys[on], xs[on])
+            part = part[on] * fine
+            value[on] += pixels * part[:, None]
+            share[on] += part
+        return value / np.maximum(share, 1e-3)[:, None], share
 
     @staticmethod
     def _level(detail, full, hole, trust, clean, shifts, field, g):
@@ -274,7 +299,7 @@ class TextureInpainter:
         level = np.zeros_like(right)
         for _ in range(5):
             level = _relax(level, right, pull, area.astype(np.float32))
-        return level, valid
+        return level
 
     def _rules(self, source, base, hole, blocked, clean):
         """Straight thin lines, carried on through the gaps. Returns (their ink, where) or None."""
@@ -697,6 +722,7 @@ class TextureInpainter:
             return table
 
         def settle(table, choice, rounds):
+            nonlocal strain
             best = table.argmin(0)
             # Where nothing fits well, larger areas are better than a patchwork of near misses.
             strain = 1 + float(np.median(table.min(0)))
@@ -711,7 +737,7 @@ class TextureInpainter:
                 best = total.argmin(0)
             return best
 
-        weight = trust
+        weight, strain = trust, 1.
         table = costs(choice, weight)
         best = settle(table, choice, 4)
         for turn in range(2):
@@ -735,7 +761,7 @@ class TextureInpainter:
                                                   labelType=cv2.DIST_LABEL_PIXEL)
         names = np.zeros(int(zone.max()) + 1, np.int32)
         names[zone[full]] = field[full]
-        return names[zone], g
+        return names[zone], g, strain
 
     @staticmethod
     def _grain(base, detail, good):
