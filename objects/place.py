@@ -246,7 +246,19 @@ def _corner(view, quad, floor, size):
         np.median(straight, 0)
     best = int(score.argmax())
     sure = arcs[:, best] > np.maximum(floor * .5, 1.8 * straight[:, best])
-    return float(radii[best]) if sure.sum() >= 3 else 0.
+    if sure.sum() < 3:
+        return 0.
+    # Outside the arc there must be paper, not more of the picture.
+    r, paper = radii[best], 0
+    for i in range(4):
+        u, v = quad[i - 1] - quad[i], quad[(i + 1) % 4] - quad[i]
+        way = u / np.hypot(*u) + v / np.hypot(*v)
+        spots = np.float32([quad[i] + k * way for k in (-4, -3, -2.5, .1 * r, .14 * r, .18 * r, .4 * r, .5 * r, .6 * r)])
+        seen = cv2.remap(soft, spots[None, :, 0], spots[None, :, 1], cv2.INTER_LINEAR,
+                         borderMode=cv2.BORDER_REPLICATE)[0].reshape(3, 3, -1)
+        out, wedge, inside = np.median(seen, 1)
+        paper += np.abs(wedge - out).max() < .5 * np.abs(inside - out).max() + 1
+    return float(r) if paper >= 3 else 0.
 
 
 def _oval(view, quad, floor):
