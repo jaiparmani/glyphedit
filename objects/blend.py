@@ -495,6 +495,12 @@ def study(image, quad, spot=None, old=True, holes=None):
     if neutral and not clean:
         grey, white, black = 1., np.full(3, white @ LUMA), np.full(3, black @ LUMA)
     dots = find_dots(image, q, float(soft)) if old and not clean else None
+    if dots:                                   # The dots themselves show the ink
+        x0, y0, x1, y1 = _grow(bounds(q), -4, image.shape)
+        seen = image[y0:y1:2, x0:x1:2].reshape(-1, 3).astype(np.float32)
+        ink = np.percentile(seen, 2, axis=0) + (cam.noise.strength.mean() if cam.noise else 0)
+        if ink @ LUMA < black @ LUMA:
+            black = np.full(3, ink @ LUMA) if neutral else ink
     return Look(clean, sheet, np.float32(white), np.float32(black), grey, neutral, float(soft), cam,
                 (box[0], box[1]), dots)
 

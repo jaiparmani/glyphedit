@@ -160,6 +160,19 @@ def _rim(sides, edges, floor):
     return best
 
 
+def _line_inside(view, inner, wide):
+    """Whether a supposed rim is only the margin before the first line of a chart or table."""
+    if inner is None:
+        return False
+    d = depth(inner + .5, 0, False, (0, 0, view.shape[1], view.shape[0]))
+    out, into = (d < -1.2) & (d > 1 - wide), (d > 3) & (d < 5 + wide)
+    if min(out.sum(), into.sum()) < 20:
+        return False
+    a, b = view[out], view[into]
+    return bool(np.abs(np.median(a, 0) - np.median(b, 0)).max() < 1.5 and
+                (np.abs(b - np.median(a, 0)).max(1) < 2).mean() > .5)
+
+
 def outline(image, quad, loose=False):
     """Measure the picture inside `quad`: dict(quad, inner, radius, oval, soft), or None.
 
@@ -212,6 +225,8 @@ def outline(image, quad, loose=False):
         depth = float(rim[1])
         inner = _crossing([e["line"] if e else (lines[i][0] - _outward(q, i) * depth, lines[i][1])
                            for i, e in enumerate(inside)])
+        if _line_inside(view, inner, depth):
+            rim, inner, depth = None, None, 0.
     soft = np.median([e["soft"] for e in (inside if rim else chosen) if e])
     inside = _corner(view, inner, floor, size - 2 * depth) if rim else 0.
     radius = _corner(view, found, floor, size)
@@ -252,8 +267,9 @@ def _corner(view, quad, floor, size):
     r, paper = radii[best], 0
     for i in range(4):
         u, v = quad[i - 1] - quad[i], quad[(i + 1) % 4] - quad[i]
-        way = u / np.hypot(*u) + v / np.hypot(*v)
-        spots = np.float32([quad[i] + k * way for k in (-4, -3, -2.5, .1 * r, .14 * r, .18 * r, .4 * r, .5 * r, .6 * r)])
+        u, v = u / np.hypot(*u), v / np.hypot(*v)
+        spots = [quad[i] + 1.3 * r * a - k * b for a, b, k in ((u, v, 2.5), (v, u, 2.5), (u, v, 3))]
+        spots = np.float32(spots + [quad[i] + k * r * (u + v) for k in (.1, .14, .18, .4, .5, .6)])
         seen = cv2.remap(soft, spots[None, :, 0], spots[None, :, 1], cv2.INTER_LINEAR,
                          borderMode=cv2.BORDER_REPLICATE)[0].reshape(3, 3, -1)
         out, wedge, inside = np.median(seen, 1)
