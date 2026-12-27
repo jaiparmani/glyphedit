@@ -59,6 +59,13 @@ class TeleaInpainter:
 GREY = np.float32([.3, .59, .11])
 
 
+def _pattern(grey, clean):
+    """Strength of what is drawn on the surface, in grey levels, well away from ink."""
+    rough = np.abs(cv2.GaussianBlur(grey, (0, 0), 1.5) - cv2.blur(grey, (25, 25)))
+    away = cv2.erode(clean.astype(np.uint8), np.ones((25, 25), np.uint8)) > 0
+    return float(np.percentile(rough[away], 80)) if away.sum() > 100 else 0.
+
+
 def halo(image, mask, avoid):
     """The mask plus the ripples and colour stains that compression left around its ink.
 
@@ -72,6 +79,8 @@ def halo(image, mask, avoid):
     if not ink.any() or beyond.sum() < 400 or TextureInpainter._is_drawn(image, any_ink):
         return mask
     source = image.astype(np.float32)
+    if _pattern(source @ GREY, ~any_ink) > 8:
+        return mask                            # A photo hides ripples better than any filling
     near = (cv2.dilate(ink, square(35)) > 0) & ~any_ink
     paper = TextureInpainter._smooth(source, ~any_ink & (beyond | ~near), 6.)
     away = source - paper
@@ -191,11 +200,7 @@ class TextureInpainter:
         sigma = float(np.clip(3 * depth, 12, 64))
         # Ripples beside the ink average out, so those pixels still tell the light, with less say.
         # Where the picture itself is far stronger than ripples, they are as good as any.
-        grey = source @ GREY
-        pattern = np.abs(cv2.GaussianBlur(grey, (0, 0), 1.5) - cv2.blur(grey, (25, 25)))
-        away = cv2.erode(clean.astype(np.uint8), np.ones((25, 25), np.uint8)) > 0
-        pattern = float(np.percentile(pattern[away], 80)) if away.sum() > 100 else 0
-        dirty = float(np.clip(.25 + (pattern - 5) / 12, .25, 1))
+        dirty = float(np.clip(.25 + (_pattern(source @ GREY, clean) - 5) / 12, .25, 1))
         trust = np.where(blocked, 0, np.where(clean, 1, dirty)).astype(np.float32)
         base = self._smooth(source, trust, sigma)
         detail = source - base
