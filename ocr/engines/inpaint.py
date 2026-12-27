@@ -303,9 +303,10 @@ class TextureInpainter:
         left, total, near = detail.copy(), np.zeros_like(detail), np.zeros((h, w), bool)
         rows, cols = np.nonzero(marks)
         free = np.ones(len(rows), bool)
-        reach, done = 9, 0
+        reach, done, tries = 9, 0, 0
         for rho, theta in found[:200, 0, :2].astype(float):
-            if done == 40:
+            tries += 1
+            if tries > 30 + 4 * done:          # Streaks everywhere are a texture, not rules
                 break
             across = np.array([np.cos(theta), np.sin(theta)])
             along, middle = np.array([-across[1], across[0]]), across * rho
@@ -389,14 +390,19 @@ class TextureInpainter:
                 if where[-1] > size - 5:
                     gate[where[-1]:] = 1
                 ink *= gate[None, :, None]
-                y, x = np.mgrid[0:h, 0:w].astype(np.float32)
-                x, y = x - corner[0], y - corner[1]
-                t, d = x * along[0] + y * along[1], x * across[0] + y * across[1]
-                part = cv2.remap(ink, t.astype(np.float32), d.astype(np.float32), cv2.INTER_LINEAR,
-                                 borderMode=cv2.BORDER_CONSTANT)
-                left -= part
-                total += part
-                near |= np.abs(d - peak) < (b - a) / 2 + 1
+                # Only the strip around the line changes.
+                corners = np.stack([corner, corner + along * size, corner + across * 2 * reach,
+                                    corner + along * size + across * 2 * reach])
+                x0, y0 = np.clip(np.floor(corners.min(0)).astype(int) - 1, 0, (w, h))
+                x1, y1 = np.clip(np.ceil(corners.max(0)).astype(int) + 2, 0, (w, h))
+                view = slice(y0, y1), slice(x0, x1)
+                y, x = np.mgrid[view].astype(np.float32)
+                x, y = x - np.float32(corner[0]), y - np.float32(corner[1])
+                t, d = (x * np.float32(v[0]) + y * np.float32(v[1]) for v in (along, across))
+                part = cv2.remap(ink, t, d, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+                left[view] -= part
+                total[view] += part
+                near[view] |= np.abs(d - peak) < (b - a) / 2 + 1
                 free &= np.abs((cols - corner[0]) * across[0] + (rows - corner[1]) * across[1] - peak) > (b - a) / 2 + 1
                 done += 1
         return (total, near) if done else nothing
