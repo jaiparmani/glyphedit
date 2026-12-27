@@ -244,7 +244,7 @@ class TextureInpainter:
         out[hole] += value
         poor = share < .05
         if poor.any():
-            out[hole] = np.where(poor[:, None], self._grain(base, detail, clean)[hole], out[hole])
+            out[hole] = np.where(poor[:, None], self._grain(base + level, detail, clean)[hole], out[hole])
         return np.clip(np.round(out if rules is None else out + rules), 0, 255)
 
     @staticmethod
@@ -290,9 +290,10 @@ class TextureInpainter:
             ty, tx = y + shifts[labels][..., 0], x + shifts[labels][..., 1]
             fine = (ty >= 0) & (ty < h) & (tx >= 0) & (tx < w)
             ty, tx = np.clip(ty, 0, h - 1), np.clip(tx, 0, w - 1)
-            return soft[ty, tx], fine & (seen[ty, tx] > .3)
+            fine &= seen[ty, tx] > .3
+            return np.where(fine[..., None], soft[ty, tx], 0), fine
         copy, valid = taken(field)
-        area = (cv2.dilate(gap, np.ones((2 * (4 // g) + 1,) * 2, np.uint8)) > 0) & valid
+        area = (cv2.dilate(gap, np.ones((2 * (4 // g) + 1,) * 2, np.uint8)) > 0) & (valid | (gap > 0))
         pull = np.where(area & (gap == 0), trust[::g, ::g] * .4, 0).astype(np.float32)
         right = (here[::g, ::g] - copy) * pull[..., None]
         for axis in (0, 1):                    # Steps where two areas meet
@@ -303,7 +304,7 @@ class TextureInpainter:
             last[b] = field[a]
             ahead, ok = taken(other)
             behind, ok2 = taken(last)
-            meet = area[a] & area[b] & (field[a] != field[b]) & ok[a] & ok2[b]
+            meet = area[a] & area[b] & ((field[a] != field[b]) | (valid[a] != valid[b])) & (ok[a] | ~valid[b]) & (ok2[b] | ~valid[a])
             step = np.where(meet[..., None], (copy[a] + behind[b] - ahead[a] - copy[b]) / 2, 0)
             right[a] -= step
             right[b] += step
@@ -583,14 +584,15 @@ class TextureInpainter:
         """Shifts under which the surroundings of the hole look like themselves."""
         h, w = hole.shape
         s = 1
-        while depth / s > 14:
+        while depth / s > 14 and min(h, w) / s > 120:
             s *= 2
-        size = int(np.clip(3 * depth / s, 16, 40)) // 2 * 2
+        size = int(min(np.clip(3 * depth / s, 16, 40), max(16, min(h, w) / s / 5))) // 2 * 2
         small = lambda m: cv2.resize(m.astype(np.float32), (w // s, h // s), interpolation=cv2.INTER_AREA) \
             if s > 1 else m.astype(np.float32)
         grey, gap, known = small(feature[..., 0]), small(hole), small(trust > 0)
         dirty = 1 - small(clean)
         near, trust = trust, np.where(known > .9, small(trust), 0).astype(np.float32)
+        light = small(4 * feature[..., 2])
         H, W = grey.shape
         size = min(size, H, W)
         lattice = max(1, grid // s)
@@ -601,14 +603,15 @@ class TextureInpainter:
         most = 32
         if len(spots) > most:
             spots = [spots[i] for i in np.linspace(0, len(spots) - 1, most).astype(int)]
-        reach = 5 * size
+        reach = max(5 * size, int(2.5 * depth / s) + size)
+        tall = max(5 * size // 2, int(2.5 * depth / s) + size)
         far = int(np.ceil((2 * depth + 6) / 8)) * 8
         foul = (~clean).astype(np.float32)
 
         def look(spot):
             y, x = spot
-            y0, x0 = max(0, y - reach // 2), max(0, x - reach)
-            y1, x1 = min(H, y + size + reach // 2), min(W, x + size + reach)
+            y0, x0 = max(0, y - tall), max(0, x - reach)
+            y1, x1 = min(H, y + size + tall), min(W, x + size + reach)
             y0, x0 = y - (y - y0) // lattice * lattice, x - (x - x0) // lattice * lattice
             area, soil = grey[y0:y1, x0:x1], dirty[y0:y1, x0:x1]
             cut = slice(y, y + size), slice(x, x + size)
@@ -622,7 +625,9 @@ class TextureInpainter:
                         - 2 * cv2.matchTemplate(area, want * known, cv2.TM_CCORR)
                         + float((want * want * known).sum())) / total
                 cost += cv2.matchTemplate(soil, known, cv2.TM_CCORR) / total * 2 * noise ** 2
-            cost = cost / (2 * noise ** 2 + .1) + np.where(bad > .6, np.inf, 1.5 * bad)
+            # Prefer places of the same brightness. Deep inside a large hole there is nothing else to go by.
+            other = cv2.matchTemplate(light[y0:y1, x0:x1], light[cut], cv2.TM_SQDIFF) / size ** 2
+            cost = (cost + (.1 if total > 8 else 1) * other) / (2 * noise ** 2 + .1) + np.where(bad > .6, np.inf, 1.5 * bad)
             cost = cost[::lattice, ::lattice]
             found, edge = [], []
             # Along an edge or a stripe the surroundings go on unchanged.
@@ -671,8 +676,9 @@ class TextureInpainter:
                                    for shift in part[rank:rank + 1] if shift != (0, 0)))
         every = every[:72]
         # Simple moves in case the search saw too little.
-        for k in (1, 2, 3, 5, 8, 13, 21):
-            every += [(0, k * far), (0, -k * far)] * (k * far < w) + [(k * far, 0), (-k * far, 0)] * (k * far < h)
+        for k in (.5, .75, 1, 2, 3, 5, 8, 13, 21) if depth > 40 else (1, 2, 3, 5, 8, 13, 21):
+            move = int(k * far) // 8 * 8
+            every += [(0, move), (0, -move)] * (move < w) + [(move, 0), (-move, 0)] * (move < h)
         return np.array(list(dict.fromkeys(every)))
 
     @staticmethod
@@ -694,7 +700,7 @@ class TextureInpainter:
                                  borderType=cv2.BORDER_CONSTANT, borderValue=int(op is cv2.erode))
         full = whole(hole, cv2.dilate)[::g, ::g] > 0
         usable = whole(clean, cv2.erode).astype(np.float32)
-        sigma = max(1.5, .6 * depth / g)
+        sigma = float(np.clip(.6 * depth / g, 1.5, 8))
         # Only the part around the hole is compared, but pixels come from everywhere.
         ys, xs = np.flatnonzero(full.any(1)), np.flatnonzero(full.any(0))
         rim = int(3 * sigma)
@@ -751,7 +757,7 @@ class TextureInpainter:
         weight, strain = trust, 1.
         table = costs(choice, weight)
         best = settle(table, choice, 3)
-        for turn in range(2):
+        for turn in range(2 if depth < 16 * g else 4):
             use = np.bincount(best, minlength=len(choice))
             keep = np.argsort(-use, kind="stable")[:max(8, min(32, int((use > 0).sum())))]
             choice = choice[keep]
@@ -764,7 +770,7 @@ class TextureInpainter:
             weight = trust.copy()
             weight[cells] = .35
             table = costs(choice, weight)
-            best = settle(table, choice, 3 + turn)
+            best = settle(table, choice, min(4, 3 + turn))
         field = np.zeros(full.shape, np.int32)
         field[full] = choice[best]
         # The rim takes the shift of the nearest removed pixel.
