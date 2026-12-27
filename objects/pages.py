@@ -310,6 +310,8 @@ class Objects:
                 e[key] = old[key]
         fresh = values.get("asset") is not None and values["asset"] != o.asset
         e.update({k: v for k, v in values.items() if v is not None})
+        if fresh and "blend" not in old and values.get("blend") is None:
+            e["blend"] = True                  # Changed before blending existed, and now again
         quad = np.asarray(e["quad"], float)
         if quad.shape != (4, 2) or not np.isfinite(quad).all():
             raise ValueError("That box is not valid.")
@@ -365,10 +367,10 @@ class Objects:
             if t.locked:
                 raise ValueError(t.locked)
             e = self._checked(m, t, values)
-            if t.origin in ("vision", "manual") and "patch" not in e:
-                e["patch"] = self._patch(m, t.base_quad)
             if t.origin in ("vision", "manual") and "spot" not in e and e["blend"]:
                 e["spot"] = places.outline(self.doc.original(m), t.base_quad, t.origin == "manual")
+            if t.origin in ("vision", "manual") and "patch" not in e:
+                e["patch"] = self._patch(m, t.base_quad, e.get("spot"))
             changed[f"{m}:{t.id}"] = self._stamp(e)
         self._push(self._label(o, values, len(targets)), n, changed)
         return o.id
@@ -378,8 +380,9 @@ class Objects:
         from ocr.documents import now
         return {**e, "time": now()}
 
-    def _patch(self, n, quad):
-        pixels, box = regions.cover(self.doc.original(n), quad)
+    def _patch(self, n, quad, spot=None):
+        image = self.doc.original(n)
+        pixels, box = blend.cover(image, quad, spot) or regions.cover(image, quad)
         meta = assets.save(self.assets, assets.png(Image.fromarray(pixels, "RGBA")), "cover")
         return dict(asset=meta["id"], box=list(box))
 
@@ -390,6 +393,8 @@ class Objects:
             return f"Replaced {name}{many}"
         if values.get("hidden"):
             return f"Deleted {name}{many}"
+        if values.get("blend") is not None and values["blend"] != o.blend:
+            return f"{'Blended' if values['blend'] else 'Unblended'} {name}{many}"
         for key, word in (("hidden", "Showed"), ("crop", "Cropped"), ("fit", "Refitted"),
                           ("flip_h", "Flipped"), ("flip_v", "Flipped"), ("opacity", "Faded")):
             if values.get(key) is not None and values[key] != (
@@ -711,14 +716,24 @@ class Objects:
 
     def _blends(self, n, e):
         """Whether a picture is printed into a scan or photo instead of laid on top."""
-        return bool(e.get("blend") and e["type"] == "image" and e.get("asset") and
-                    self._host(n) is not None)
+        if not e.get("blend") or e["type"] != "image" or self._host(n) is None:
+            return False
+        if e.get("asset"):
+            return True
+        m, oid = e.get("from") or (n, e["id"])  # A printed picture keeps its look when it moves
+        return oid[0] in "rm" and self.doc.page(m)["mode"] == "image"
 
     def look(self, n, quad, spot, old):
         """How page `n` renders a picture at `quad`."""
         key = json.dumps([_round(quad), spot and spot["quad"], old])
         return self.cache.get(self._key("look", n, key),
-                              lambda: blend.study(self.doc.original(n), quad, spot, old))
+                              lambda: blend.study(self.doc.original(n), quad, spot, old,
+                                                  None if old else self._printed(n)))
+
+    def _printed(self, n):
+        """Where a scan has pictures, which say nothing about its paper."""
+        found = self._found(n, False)
+        return [r["quad"] for r in (found["vision"] or []) + found["manual"]]
 
     def rendition(self, n, e):
         """A picture as this page would show it: (RGBA, page box). None when it is off the page."""
@@ -728,21 +743,38 @@ class Objects:
             self.drawn[key] = self.drawn.pop(key)
             return self.drawn[key]
         image, spot, base = self.doc.original(n), e.get("spot"), e.get("base_quad")
-        art = assets.picture(self.assets, e["asset"])
-        if self._swaps(e):
-            made = blend.replace(image, self.look(n, base, spot, True), art, e, spot)
+        if not e["asset"]:
+            made = self._carried(n, e)
+        elif self._swaps(e):
+            made = blend.replace(image, self.look(n, base, spot, True),
+                                 assets.picture(self.assets, e["asset"]), e, spot)
         else:
             look = self.look(n, base or e["quad"], spot, base is not None)
             if base is not None:
-                look = look.moved(image, e["quad"])
+                look = look.moved(image, e["quad"], self._printed(n))
             shape = e["quad"] if spot is None else \
                 blend.mapped(spot["inner"] or spot["quad"], base, e["quad"])
-            made = blend.place(shape, look, art, e, spot, image.shape)
+            made = blend.place(shape, look, assets.picture(self.assets, e["asset"]), e, spot, image.shape)
+            if spot and spot["inner"]:         # The printed frame moves along
+                made = blend.over(made, self._carried(n, {**e, "crop": FULL, "flip_h": False,
+                                                          "flip_v": False, "asset": None}, True))
         self.drawn[key] = made
         while len(self.drawn) > 1 and (len(self.drawn) > 24 or sum(
                 m[0].nbytes for m in self.drawn.values() if m) > 250e6):
             del self.drawn[next(iter(self.drawn))]
         return made
+
+    def _carried(self, n, e, frame=False):
+        """A picture printed on a page, drawn at its new place."""
+        m, oid = e.get("from") or (n, e["id"])
+        base = e.get("base_quad") or self._original(m, oid)["region"]
+        image = self.doc.original(m)
+        outline = lambda: places.outline(image, base, oid[0] == "m")
+        spot = e["spot"] if "spot" in e else \
+            self.cache.get(self._key("spot", m, json.dumps(_round(base))), outline)
+        before = blend.paper(image, spot["quad"] if spot else base)
+        return blend.carry(image, base, e, spot, before,
+                           blend.paper(self.doc.original(n), e["quad"], self._printed(n)), frame)
 
     @staticmethod
     def _cuts(crop):

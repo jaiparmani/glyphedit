@@ -121,10 +121,12 @@ def _through(out, hole, valid):
         return out
     m, full, gap, rows, first, last, ((a, sa), (b, sb)) = turned(best[1])
     a[~sa], b[~sb] = b[~sa], a[~sb]
-    a, b = (cv2.GaussianBlur(v[:, None], (1, 15), sigmaX=1, sigmaY=2.5).reshape(v.shape) for v in (a, b))
+    keep = sa | sb                             # The rest has no paper at either end
+    smooth = lambda v: cv2.GaussianBlur(np.float32(v)[:, None], (1, 15), sigmaX=1, sigmaY=2.5)[:, 0]
+    whole = np.maximum(smooth(np.repeat(keep[:, None], 3, 1)), 1e-3)
+    a, b = (smooth(v * keep[:, None]) / whole for v in (a, b))
     t = np.clip((col[None] - first[:, None]) / np.maximum(last - first, 1)[:, None], 0, 1)[..., None]
     row = (a[:, None] * (1 - t) + b[:, None] * t).astype(np.float32)
-    keep = sa | sb
     full[rows[keep]] = np.where(gap[rows[keep]][..., None], row[keep], full[rows[keep]])
     back = cv2.warpAffine(full, m, (w, h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
                           borderMode=cv2.BORDER_REPLICATE)
@@ -133,26 +135,35 @@ def _through(out, hole, valid):
     return np.where(hole[..., None], soft, out)
 
 
-def paper(image, quad, hole=True):
-    """Read the paper around `quad`. With `hole`, what lies inside it is not paper."""
+def paper(image, quad, holes=None):
+    """Read the paper around and under `quad`. `holes` are the places of printed pictures, which
+    are not paper: `quad` itself unless given."""
     q = np.asarray(quad, float)
     box = _grow(bounds(q), np.clip(.35 * max(sides(q)), 48, 700), image.shape)
+    for p in holes or []:                      # See past pictures that are in the way
+        x0, y0, x1, y1 = bounds(p)
+        if x0 < box[2] and y0 < box[3] and x1 > box[0] and y1 > box[1]:
+            grown = _grow((x0, y0, x1, y1), 40, image.shape)
+            box = *(min(v) for v in zip(box[:2], grown[:2])), *(max(v) for v in zip(box[2:], grown[2:]))
     x0, y0, x1, y1 = box
     k = min(1., 320 / max(x1 - x0, y1 - y0))
     size = max(8, round((x1 - x0) * k)), max(8, round((y1 - y0) * k))
     small = cv2.resize(image[y0:y1, x0:x1], size, interpolation=cv2.INTER_AREA).astype(np.float32)
-    inside = np.zeros(small.shape[:2], np.uint8)
-    p = (q - (x0, y0)) * (size[0] / (x1 - x0), size[1] / (y1 - y0))
-    cv2.fillPoly(inside, [np.round(p - .5).astype(np.int32)], 1)
-    near = cv2.dilate(inside, np.ones((2 * max(3, round(.1 * max(size))) + 1,) * 2, np.uint8))
-    inside = cv2.dilate(inside, np.ones((5, 5), np.uint8)) > 0
+
+    def filled(quads):
+        out = np.zeros(small.shape[:2], np.uint8)
+        for p in quads:
+            p = (np.asarray(p, float) - (x0, y0)) * (size[0] / (x1 - x0), size[1] / (y1 - y0))
+            cv2.fillPoly(out, [np.round(p - .5).astype(np.int32)], 1)
+        return out
+    spot = filled([q])
+    near = cv2.dilate(spot, np.ones((2 * max(3, round(.1 * max(size))) + 1,) * 2, np.uint8))
+    inside = cv2.dilate(filled([q] if holes is None else holes), np.ones((5, 5), np.uint8)) > 0
     calm = _blur(small, 1.2 if k > .5 else .7)
     slope = (np.abs(cv2.Sobel(calm, cv2.CV_32F, 1, 0, ksize=1)) +
              np.abs(cv2.Sobel(calm, cv2.CV_32F, 0, 1, ksize=1))).max(2) / 2
     # Light changes slowly. Print has edges, which split the page into areas.
-    free = slope < 5
-    if hole:
-        free &= ~inside
+    free = (slope < 5) & ~inside
     count, labels = cv2.connectedComponents(free.astype(np.uint8), connectivity=4)
     if count < 2:
         level = small.reshape(-1, 3).mean(0)
@@ -166,11 +177,11 @@ def paper(image, quad, hole=True):
         known = sheet
     out = _spread(calm, known, max(size))
     out = np.where(known[..., None], cv2.GaussianBlur(out, (0, 0), 1), out).astype(np.float32)
-    if hole:
+    if inside.any():
         reach = cv2.dilate(known.astype(np.uint8), np.ones((2 * max(4, round(.05 * max(size))) + 1,) * 2,
                                                            np.uint8)) > 0
         out = _through(out, inside, reach & ~inside)
-    spot = inside if inside.any() else np.ones_like(inside)
+    spot = spot > 0 if spot.any() else np.ones_like(inside)
     return Paper(out, box, k, out[spot].mean(0), bool(sheet.sum() > .02 * sheet.size))
 
 
@@ -313,9 +324,9 @@ class Look:
         k = min(1., seen / max(have, 1e-6))
         return dataclasses.replace(raw, mix=grey @ raw.mix + k * (raw.mix - grey @ raw.mix))
 
-    def moved(self, image, quad):
+    def moved(self, image, quad, holes):
         """The same inks under the light, and on the paper, of another place."""
-        now = paper(image, quad, False)
+        now = paper(image, quad, holes)
         change = now.level / np.maximum(self.paper.level, 1) if now.known and self.paper.known and \
             now.level.mean() > 95 else np.ones(3)
         return dataclasses.replace(self, paper=now, white=np.minimum(self.white * change, 255), dots=self.dots)
@@ -360,7 +371,7 @@ def softness(image):
     return float(np.sqrt(np.clip(np.percentile(s, 60), .09, 9)))
 
 
-def study(image, quad, spot=None, old=True):
+def study(image, quad, spot=None, old=True, holes=None):
     """Measure the page around a picture. `spot` is what `place.outline` found; `old` tells
     whether a printed picture is there now."""
     q = np.asarray(spot["inner"] or spot["quad"] if spot else quad, float)
@@ -369,7 +380,7 @@ def study(image, quad, spot=None, old=True):
         x1, y1 = min(x1, x0 + 2200), min(y1, y0 + 2200)
     crop = image[y0:y1, x0:x1]
     cam = camera.study(crop)
-    sheet = paper(image, spot["quad"] if spot else quad, old)
+    sheet = paper(image, spot["quad"] if spot else quad, holes)
     soft = spot["soft"] if spot else softness(crop)
     clean = cam.noise is None and (soft is None or soft < SHARP)
     soft = .7 if soft is None else soft
@@ -655,6 +666,114 @@ def place(shape_of, look, art, edit, spot, size):
         mask = mask * cover
     alpha = np.clip(np.round(mask * edit["opacity"] * 255), 0, 255).astype(np.uint8)
     return np.dstack([np.clip(np.round(out), 0, 255).astype(np.uint8), alpha]), box
+
+
+def carry(image, base, edit, spot, before, now, frame=False):
+    """A printed picture at another place or size: (RGBA, page box) or None.
+
+    Its own pixels already have the look of the page. Only the light changes, from the paper
+    `before` to the paper `now`, and old paper does not come along at the edges. `frame` takes the
+    printed frame alone, continued inwards.
+    """
+    quad, (a, b, c, d) = np.asarray(edit["quad"], float), edit["crop"]
+    u = (a, c) if not edit["flip_h"] else (c, a)
+    v = (b, d) if not edit["flip_v"] else (d, b)
+    corners = np.array([[u[0], v[0]], [u[1], v[0]], [u[1], v[1]], [u[0], v[1]]])
+    from_ = np.c_[corners, np.ones(4)] @ affine(base)[:, :2]      # Page spots that end up in the corners
+    m = np.linalg.lstsq(np.c_[from_, np.ones(4)], quad, rcond=None)[0].T
+    still = np.abs(m[:, :2] - np.eye(2)).max() < 1e-3
+    if still:                                  # A plain move keeps every pixel
+        m = np.float64([[1, 0, np.round(m[0, 2])], [0, 1, np.round(m[1, 2])]])
+    k = float(np.sqrt(abs(np.linalg.det(m[:, :2]))))
+    move = lambda p: np.asarray(p, float) @ m[:, :2].T + m[:, 2]
+    whole = min(edit["crop"]) > -1e-4 and max(edit["crop"]) < 1 + 1e-4
+    trimmed = a > 1e-3 or b > 1e-3 or c < 1 - 1e-3 or d < 1 - 1e-3
+    soft = max(spot["soft"], .3) if spot else 1.
+    shape = move(spot["quad"]) if spot else move(np.asarray(base, float))
+    size = 3 * soft * max(k, 1) + 2
+    x0, y0, x1, y1 = box = _grow(bounds(shape), size, image.shape)
+    if x1 <= x0 or y1 <= y0:
+        return None
+    A, B, C, D = part = _grow(bounds(spot["quad"] if spot else base), 12, image.shape)
+    page = image[B:D, A:C].astype(np.float32)
+    ratio = np.ones(3, np.float32)
+    if before.known and now.known:
+        change = now.level / np.maximum(before.level, 1)
+        grey = float(change @ LUMA)
+        if .5 < grey < 2 and min(before.level.mean(), now.level.mean()) > 95:
+            ratio = change
+        page = page / np.maximum(before.light(part), .05)
+    if k < .98:
+        page = _blur(page, .45 * float(np.sqrt(1 / k ** 2 - 1)))
+    shift = m.copy()
+    # Pixel centres sit half a pixel in.
+    shift[:, 2] += m[:, :2] @ (np.array([A, B]) + .5) - (x0, y0) - .5
+    draw = lambda p, border=cv2.BORDER_REPLICATE: cv2.warpAffine(
+        p, shift, (x1 - x0, y1 - y0), flags=cv2.INTER_NEAREST if still else cv2.INTER_CUBIC, borderMode=border)
+    if spot:                                   # Take the old paper out of the edge
+        d_ = depth(np.asarray(spot["quad"], float), spot["radius"], spot["oval"], part)
+        near = d_ > (min(1.5 * soft, spot["depth"] / 2 - .3) if frame else 1.5 * soft)
+        if frame:
+            inner = depth(np.asarray(spot["inner"], float), spot["inside"], spot["oval"], part)
+            near &= inner < -min(1.2 * soft, spot["depth"] / 2 - .3)
+        if near.any():
+            page = np.where(near[..., None], page, _spread_fast(page, near))
+    colour = draw(page)
+    if before.known and now.known:
+        colour = colour * now.light(box) * ratio
+    if spot:
+        mask = rise(depth(shape, spot["radius"] * k, spot["oval"], box), soft * min(1., max(k, .6)))
+    else:                                      # An irregular shape brings some paper: fade that out
+        mask = np.clip(depth(shape, 0, False, box) / max(2, min(8, .06 * min(sides(shape)))) + .2, 0, 1)
+    if trimmed or not whole:
+        mask = np.minimum(mask, rise(depth(quad, 0, False, box), soft))
+    alpha = np.clip(np.round(mask * edit["opacity"] * 255), 0, 255).astype(np.uint8)
+    return np.dstack([np.clip(np.round(colour), 0, 255).astype(np.uint8), alpha]), box
+
+
+def cover(image, quad, spot=None):
+    """Paper to hide a printed picture: (RGBA, page box), or None when there is no paper to see."""
+    q = np.asarray(quad, float)
+    margin = max(3, round(.012 * max(np.ptp(q[:, 0]), np.ptp(q[:, 1]))))
+    shapes = [q] if spot is None else [q, np.asarray(spot["quad"], float)]
+    sheet = paper(image, shapes[-1], shapes)
+    around = bounds(np.concatenate(shapes))
+    x0, y0, x1, y1 = box = _grow(around, margin + 6, image.shape)
+    if not sheet.known or x1 <= x0 or y1 <= y0:
+        return None
+    a, b, c, d = _grow(around, 200, image.shape)
+    avoid = np.zeros((d - b, c - a), np.uint8)
+    for p in shapes:
+        cv2.fillPoly(avoid, [np.round(p - (a, b)).astype(np.int32)], 1)
+    crop = image[b:d, a:c]
+    away = np.abs(crop.astype(np.float32) - sheet.at((a, b, c, d))).max(2)
+    if avoid.all() or (away[avoid == 0] < 30).mean() < .3:
+        return None
+    avoid |= (away > 30).astype(np.uint8)
+    cam = camera.study(crop, cv2.dilate(avoid, np.ones((5, 5), np.uint8)))
+    out = cam.develop(sheet.at(box), x0 - a, y0 - b, 11)
+    if (image[y0:y1, x0:x1, 0] == image[y0:y1, x0:x1, 2]).all():
+        out = np.repeat((out @ LUMA)[..., None], 3, 2)
+    alpha = np.clip((np.max([depth(p, 0, False, box) for p in shapes], 0) + margin) / 2, 0, 1)
+    out = np.dstack([out, alpha * 255])
+    return np.clip(np.round(out), 0, 255).astype(np.uint8), box
+
+
+def over(top, under):
+    """One rendition on another: (RGBA, page box) around both."""
+    if top is None or under is None:
+        return top or under
+    boxes = np.array([top[1], under[1]])
+    x0, y0, x1, y1 = box = (*boxes[:, :2].min(0).tolist(), *boxes[:, 2:].max(0).tolist())
+    out = np.zeros((y1 - y0, x1 - x0, 4), np.float32)
+    for pixels, (a, b, c, d) in (under, top):
+        spot = out[b-y0:d-y0, a-x0:c-x0]
+        alpha = pixels[..., 3:].astype(np.float32) / 255
+        total = alpha + spot[..., 3:] * (1 - alpha)
+        spot[..., :3] = (pixels[..., :3] * alpha + spot[..., :3] * spot[..., 3:] * (1 - alpha)) / np.maximum(total, 1e-6)
+        spot[..., 3:] = total
+    out[..., 3] *= 255
+    return np.clip(np.round(out), 0, 255).astype(np.uint8), box
 
 
 def mapped(points, base, quad):
