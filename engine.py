@@ -14,7 +14,7 @@ from PIL import Image, ImageChops, ImageDraw
 from pypdf import PdfReader
 from pypdf._codecs import adobe_glyphs, charset_encoding
 from pypdf.generic import (ArrayObject, ByteStringObject, ContentStream, DictionaryObject, FloatObject,
-                           NameObject)
+                           NameObject, NullObject)
 
 
 LABEL = "Edited with GlyphEdit: text in this image was replaced."
@@ -58,9 +58,15 @@ def open_pdf(data, number):
 
 
 def scan(page):
-    """Visible glyphs by paint sequence. Letters that share one glyph count once."""
-    return [c + (s["font"], s["size"], s["color"], s["type"], s["dir"], s["opacity"])
-            for s in page.get_texttrace() for c in s["chars"] if c[1] >= 0]
+    """Visible glyphs by paint sequence. Letters that share one glyph count once, as does text that
+    is filled and then outlined."""
+    found, last = [], None
+    for s in page.get_texttrace():
+        if not (last and s["type"] == 1 and last["type"] == 0 and s["chars"] == last["chars"]):
+            found += [c + (s["font"], s["size"], s["color"], s["type"], s["dir"], s["opacity"])
+                      for c in s["chars"] if c[1] >= 0]
+        last = s
+    return found
 
 
 def mul(a, b):
@@ -78,7 +84,8 @@ def plain(value):
 
 
 def entry(table, key):
-    return plain(table.get(key)) if table else None
+    found = plain(table.get(key)) if table else None
+    return None if isinstance(found, NullObject) else found
 
 
 def median(values):
@@ -370,8 +377,8 @@ class Model:
     def _inherited(self, key):
         node = self.source
         for _ in range(64):
-            if key in node:
-                return plain(node[key])
+            if entry(node, key) is not None:
+                return entry(node, key)
             if "/Parent" not in node:
                 return None
             node = plain(node["/Parent"])
@@ -632,15 +639,14 @@ class Model:
         self.places = sorted((g.u + g.w / 2, g.show.v, g.show.d) for row in rows for g in row if g.text.strip())
         # Files may draw a line in any order, for example all bold words last.
         rows.sort(key=lambda r: (r[0].show.d, round(r[0].show.v, 1), r[0].u))
-        rows = [part for row in rows for part in self._dotted(row)]
         merged = []
         for row in rows:
-            if merged and self.dots.get(merged[-1][0]) == self.dots.get(row[0]) and joins(merged[-1][-1], row[0]) and not self._wall(merged[-1][-1], row[0]) \
+            if merged and joins(merged[-1][-1], row[0]) and not self._wall(merged[-1][-1], row[0]) \
                     and not self._raised(merged[-1][-1], row[0]):
                 merged[-1].extend(row)
             else:
                 merged.append(row)
-        regions = [Region(r) for r in merged]
+        regions = [Region(part) for row in merged for part in self._dotted(row)]
         self.fills = [Piece([r]) for r in regions if r.glyphs[0] in self.dots]
         regions = [r for r in regions if r.glyphs[0] not in self.dots]
         self.loose = [r for r in regions if not r.text]
@@ -705,7 +711,8 @@ class Model:
         if key not in self.walls:
             self.walls[key] = [
                 x for o in self.shapes if o.kind != "image" and o.box[3] - o.box[1] > .8 * s.em
-                and o.box[1] < s.v - .3 * s.em and o.box[3] > s.v - .2 * s.em
+                and o.box[1] < s.v - .3 * s.em and o.box[3] > s.v - .2 * s.em and (
+                    o.box[2] - o.box[0] < .15 * s.em or o.box[3] - o.box[1] > 2.2 * s.em or self._grid(o))
                 for x in ((o.box[0], o.box[2]) if o.kind == "line" else ())]
         mid0, mid1 = a.u + a.w - .02 * s.em, b.u + .02 * s.em
         return any(mid0 <= x <= mid1 for x in self.walls[key]) and mid1 - mid0 > .12 * s.em
@@ -850,9 +857,9 @@ class Spacing:
         self.active = any(strong)
         if table:
             told = {k: table(*k) for k in self.pairs}
-            sure = [abs(self.pairs[k] - v) < .008 for k, v in told.items() if abs(v) > KERNED]
-            if sure:
-                self.active = sum(sure) * 2 > len(sure)
+            signs = [(abs(v), abs(self.pairs[k] - v) < abs(self.pairs[k])) for k, v in told.items() if abs(v) > .003]
+            if signs:
+                self.active = sum(w for w, sure in signs if sure) * 2 > sum(w for w, _ in signs)
             elif not any(strong):              # Nothing on the page tells: go by who made the file
                 maker = " ".join(str(model.page.parent.metadata.get(k)) for k in ("producer", "creator")).lower()
                 self.active = any(w in maker for w in ("skia", "quartz", "indesign", "tex", "cairo", "prince",
@@ -1180,7 +1187,9 @@ class Edit:
         if mode == "both" and spots:
             extra, space = (x1 - x0 - (b - a)) / len(spots), self.natural(p)
             now = median(p.words) if p.words else space
-            if now + extra < .72 * space or now + extra > max(2.4 * space, 1.3 * now):
+            # Some programs never set words closer than normal. Then neither does an edit.
+            least = .72 if any(o.words and median(o.words) < .97 * self.natural(o) for o in lines or [p]) else .99
+            if now + extra < least * space or now + extra > max(2.4 * space, 1.3 * now):
                 if flow and lines and self.reflow(p, units, lines, k, now + extra < space, x1 - x0):
                     return
                 if now + extra < .72 * space:
@@ -1196,9 +1205,9 @@ class Edit:
                 corners = [x*p.d[0] + y*p.d[1] for x in (0, self.model.page.rect.width)
                            for y in (0, self.model.page.rect.height)]
                 require(b - a < max(corners) - min(corners), "Text would leave the page.")
-                if not self.squeeze(p, units, b - a - room, self.natural(p), why, quiet=flow and bool(lines)):
-                    if not self.reflow(p, units, lines, k, True, hi - x0):
-                        self.squeeze(p, units, b - a - room, self.natural(p), why)
+                if flow and self.reflow(p, units, lines, k, True, hi - x0):
+                    return
+                self.squeeze(p, units, b - a - room, self.natural(p), why)
         self.place(units, p.units[0].u)
         a, b = self.extent(units)
         shift = dict(right=x1 - b, middle=(x0 + x1 - a - b) / 2).get(mode, x0 - a)
@@ -1231,7 +1240,7 @@ class Edit:
                 keep.insert(0, more) if right else keep.append(more)
             self.lines[f] = keep
 
-    def squeeze(self, p, units, excess, space, why="", quiet=False):
+    def squeeze(self, p, units, excess, space, why=""):
         """Tighten a line a little, as a typesetter would: word gaps first, then letters."""
         spots = self.gaps(units)
         letters = [b for a, b in zip(units, units[1:]) if not a.space and not b.space]
@@ -1239,8 +1248,6 @@ class Edit:
         words = min(give, excess)
         tight = (excess - words) / len(letters) if letters else 1e9
         if tight > .016 * p.em:
-            if quiet:
-                return False
             wide = (p.x1 - p.x0) / max(1, len(p.units))
             over = max(1, ceil((excess - give - .016 * p.em * len(letters)) / wide))
             raise ValueError(f"{why or 'This text is too long for the line.'} "
@@ -1249,7 +1256,6 @@ class Edit:
             u.gap -= words / len(spots)
         for u in letters:
             u.gap -= tight
-        return True
 
     def align(self, p):
         """How a line is set: "left", "right", "middle" or "both"."""
@@ -1334,8 +1340,10 @@ class Edit:
         margin = min([o.x0 for o in m.pieces if o.d == p.d], default=p.x0) - lo
         far = max([o.x1 for o in m.pieces if o.d == p.d], default=p.x1)
         if margin > 0:                         # Keep the page's own margin on the other side
-            hi = max(far, hi - max(.5 * em, min(margin, .12 * (hi - lo))))
-            lo = lo + max(.5 * em, min(margin, .12 * (hi - lo)))
+            keep = min(margin, .12 * (hi - lo))
+            sure = sum(abs(o.x1 - far) < .1 * em for o in m.pieces if o is not p and o.d == p.d) > 1
+            hi = max(far, hi - max(.5 * em, keep if sure else keep / 2))
+            lo = lo + max(.5 * em, keep)
 
         def stop(x, right, pad, reason):
             nonlocal lo, hi, why
@@ -1394,7 +1402,8 @@ class Edit:
             return [], 0
         m = self.model
         kin = [o for o in m.pieces if o.d == p.d and abs(o.em - p.em) < .03 * p.em and
-               o.x0 < p.x1 and o.x1 > p.x0 and abs(o.x0 - p.x0) < 4 * p.em]
+               o.x0 < p.x1 and o.x1 > p.x0 and
+               min(abs(o.x0 - p.x0) - 4 * p.em, abs(o.x1 - p.x1), abs(o.x0 + o.x1 - p.x0 - p.x1)) < .1 * p.em]
         kin.sort(key=lambda o: o.v)
         k = kin.index(p)
         block = [p]
@@ -1416,10 +1425,13 @@ class Edit:
         if not full and sum(c.islower() for c in starts) < .4 * len(starts) or max(o.x1 - o.x0 for o in block) < 12 * p.em:
             return [], 0
         edge = max(o.x1 for o in block)
+        wide = max(o.x1 - o.x0 for o in block)
+        ragged = self.align(p) in ("right", "middle")
         parts, tol = [[block[0]]], .1 * p.em
         for a, b in zip(block, block[1:]):
             ends = a.regions[-1].text[-1] in ".!?:" and not b.regions[0].text[0].islower()
-            if a.x1 + self.natural(a) + self.first(b) < edge - tol or ends and a.x1 < edge - 2 * p.em:
+            free = wide - a.x1 + a.x0 if ragged else edge - a.x1
+            if self.natural(a) + self.first(b) < free - tol or ends and a.x1 < edge - 2 * p.em:
                 parts.append([])               # The next word would have fitted, so this line ended
             parts[-1].append(b)
         part = next(q for q in parts if p in q)
@@ -1451,7 +1463,11 @@ class Edit:
         """Move words to the next line, or up from it, until the paragraph sits right again."""
         if not lines or k == len(lines) - 1:
             return False
-        width = max(width, self.measure_of(lines) - p.x0) if self.align(p) != "both" else width
+        mode = self.align(p)
+        if mode in ("right", "middle"):
+            width = max(o.x1 - o.x0 for o in lines)
+        elif mode == "left":
+            width = self.measure_of(lines) - p.x0
         rows = [units] + [[self.copy(u) for u in o.units] for o in lines[k+1:]]
         rest = lines[k:]
         plans = []
@@ -1467,7 +1483,9 @@ class Edit:
         for j in range(len(rest)):
             room = rest[j].x1 - rest[j].x0 if self.align(rest[j]) == "both" else \
                 width + rest[0].x0 - rest[j].x0
-            if self.align(rest[j]) != "both" and self.align(p) == "both":
+            if mode in ("right", "middle"):
+                room = width
+            if self.align(rest[j]) != "both" and mode == "both":
                 room = p.x1 - rest[j].x0       # The last line of a justified paragraph
             moved = False
             while wide(j) > room + .02:
@@ -1520,12 +1538,11 @@ class Edit:
                 extra = (o.x1 - o.x0 - (b - a)) / len(spots)
                 for u in spots:
                     u.gap += extra
-            elif self.align(p) == "both" and last and row:
-                pass
             self.place(row, o.units[0].u)
             a, b = self.extent(row)
+            shift = dict(right=o.x1 - b, middle=(o.x0 + o.x1 - a - b) / 2).get(mode, o.x0 - a)
             for u in row:
-                u.u += o.x0 - a
+                u.u += shift
         return True
 
     @staticmethod
@@ -2173,11 +2190,11 @@ def clash(before, page, edit, scale):
     """Refuse a line that grows over something printed there."""
     for p, units in edit.lines.items():
         a, b = edit.extent(units)
-        for x0, x1 in ((a, p.x0), (p.x1, b)):
+        for x0, x1 in ((a, p.x0 - .3 * p.em), (p.x1 + .3 * p.em, b)):
             corner = [x*p.d[0] + (p.v + v*p.em)*p.n[0] for x in (x0, x1) for v in (0, -.45)], \
                      [x*p.d[1] + (p.v + v*p.em)*p.n[1] for x in (x0, x1) for v in (0, -.45)]
             box = pdf.Rect(min(corner[0]), min(corner[1]), max(corner[0]), max(corner[1]))
-            if x1 - x0 < .1 * p.em:
+            if x1 - x0 < .1 * p.em:            # Letters may reach a little out of their own width
                 continue
             require((page.rect + (-.5, -.5, .5, .5)).contains(box), "Text would leave the page.")
             if any(s.kind == "image" and pdf.Rect(s.box).contains(box) for s in edit.model.shapes) or \
