@@ -134,7 +134,7 @@ def _tone(strip, u, t, k, m, d):
 def _edge(side, sharp):
     """The picture's own edge: the outermost clear one. A shadow's outline is faint and soft."""
     most = max((e["force"] for e in side), default=0)
-    clear = [e for e in side if e["share"] > .4 and e["force"] > .5 * most and
+    clear = [e for e in side if e["share"] > .4 and e["force"] > .6 * most and
              e["soft"] < 1.7 * sharp + .3]
     return clear[0] if clear else side[0] if side else None
 
@@ -147,7 +147,7 @@ def _rim(sides, edges, floor):
     for depth in sorted({round(o["at"] - i["at"], 1) for p in pairs for o, i in p}):
         slack = max(.8, .12 * depth)
         pick = [min((p for p in side if abs(p[0]["at"] - p[1]["at"] - depth) < slack),
-                    key=lambda p: -min(p[0]["share"], p[1]["share"]), default=None) for side in pairs]
+                    key=lambda p: -min(e["share"] for e in p) * p[1]["force"], default=None) for side in pairs]
         sure = [p for p in pick if p]
         if len(sure) < 3 or np.mean([min(o["share"], i["share"]) for o, i in sure]) < .45:
             continue
@@ -190,7 +190,8 @@ def outline(image, quad, loose=False):
         sides = _sides(view, q, near, far, floor, smooth)
         if sum(map(bool, sides)) >= 3:
             break
-    sharp = min((e["soft"] for side in sides for e in side if e["share"] > .6), default=1)
+    strongest = [max(side, key=lambda e: e["force"] * e["share"])["soft"] for side in sides if side]
+    sharp = max(.6, float(np.median(strongest))) if strongest else 1.
     chosen, inside = [_edge(side, sharp) for side in sides], [None] * 4
     rim = _rim(sides, chosen, floor)
     if rim:
