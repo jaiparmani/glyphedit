@@ -45,7 +45,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design, the HTTP API an
 2. Drag to move, use the eight handles to resize and the round knob to rotate. Edges snap to the page and to other pictures (hold Alt to ignore). The side panel takes exact numbers in mm, pt or inches.
 3. **Replace** takes PNG, JPEG, WebP or HEIC. You can also paste a picture or drop one on the page. The new picture keeps the old position, size and rotation, and nothing is saved until you choose how it fits and press **Replace**. If the document uses the picture several times, change this one or all of them.
 4. The **Images** tab lists every picture in the document, with filters, single extraction and a ZIP of all of them. Scanned pages are searched when you open them, or all at once with **Search them**.
-5. On a scan, **Mark a missed image** lets you draw a box around something that was not found.
+5. On scans and photos, a new picture is printed like the page around it: same light, paper, inks, sharpness, print dots, grain and compression. Frames and rounded corners stay. Untick **Match the page** to use its exact pixels. Screenshots always get exact pixels.
+6. On a scan, **Mark a missed image** lets you draw a box around something that was not found.
 
 Every change is saved at once, can be undone, and can be taken back per picture with **Reset**. PDFs with a password open once you enter it; the export has no password.
 
@@ -97,7 +98,7 @@ After starting the app once, run from the project directory:
 (cd frontend && npm test)
 ```
 
-`test_editor.py` covers the exact PDF engine. `tests/` covers measurement against known fonts, documents and export, real PaddleOCR, photos, picture editing (`test_objects.py`, checked with PDFium as a second renderer), the static site's recognition and in-browser API (skipped without `models/`), and visual regressions: each edit is compared with the same page typeset afresh and with a reference image in `tests/golden`. After an intended visual change, review the result and run `pytest tests/test_visual.py --update-golden`.
+`test_editor.py` covers the exact PDF engine. `tests/` covers measurement against known fonts, documents and export, real PaddleOCR, photos, picture editing (`test_objects.py`, checked with PDFium as a second renderer; `test_objects_blend.py` compares new pictures on scans with the same page printed again, and `benchmarks/pictures.py` makes sheets of that to look at), the static site's recognition and in-browser API (skipped without `models/`), and visual regressions: each edit is compared with the same page typeset afresh and with a reference image in `tests/golden`. After an intended visual change, review the result and run `pytest tests/test_visual.py --update-golden`.
 
 ## Licensing
 

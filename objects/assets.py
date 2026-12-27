@@ -181,3 +181,36 @@ def embed(doc, folder, key):
         ref = add(f"{size}/ColorSpace/DeviceGray", (folder / f"{key}.alpha").read_bytes())
         mask = f"/SMask {ref} 0 R"
     return add(f"{size}/ColorSpace/DeviceRGB{mask}", (folder / f"{key}.rgb").read_bytes())
+
+
+def embed_pixels(doc, rgba):
+    """Add ready-made page pixels to an open PyMuPDF document. Returns their object number."""
+    h, w = rgba.shape[:2]
+
+    def add(head, plane):
+        ref = doc.get_new_xref()
+        doc.update_object(ref, f"<</Type/XObject/Subtype/Image/BitsPerComponent 8/Width {w}/Height {h}{head}>>")
+        doc.update_stream(ref, zlib.compress(np.ascontiguousarray(plane).tobytes(), 1), new=1, compress=0)
+        doc.xref_set_key(ref, "Filter", "/FlateDecode")
+        return ref
+    rgb, alpha = rgba[..., :3], rgba[..., 3]
+    mask = "" if alpha.min() == 255 else f"/SMask {add('/ColorSpace/DeviceGray', alpha)} 0 R"
+    if (rgb[..., 0] == rgb[..., 1]).all() and (rgb[..., 1] == rgb[..., 2]).all():
+        return add(f"/ColorSpace/DeviceGray{mask}", rgb[..., 0])
+    return add(f"/ColorSpace/DeviceRGB{mask}", rgb)
+
+
+def embed_grey(doc, root, key):
+    """Add a picture without its colours, for documents printed in black. Returns its number."""
+    image, meta = picture(root, key), read(root, key)
+    if meta["alpha"] or meta["format"] != "JPEG":
+        grey = np.asarray(image.convert("RGBA").convert("LA"))
+        return embed_pixels(doc, grey[..., [0, 0, 0, 1]])
+    out = BytesIO()
+    image.convert("L").save(out, "JPEG", quality=93)
+    ref = doc.get_new_xref()
+    doc.update_object(ref, "<</Type/XObject/Subtype/Image/BitsPerComponent 8/ColorSpace/DeviceGray"
+                           f"/Width {image.width}/Height {image.height}>>")
+    doc.update_stream(ref, out.getvalue(), new=1, compress=0)
+    doc.xref_set_key(ref, "Filter", "/DCTDecode")
+    return ref
