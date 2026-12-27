@@ -60,6 +60,7 @@ class ObjectIn(BaseModel):
     flip_h: bool | None = None
     flip_v: bool | None = None
     opacity: float | None = Field(None, ge=0, le=1)
+    blend: bool | None = None                  # Match a new picture to the scan it is put on
     hidden: bool | None = None
     asset: str | None = Field(None, pattern=r"^[0-9a-f]{16}$")
     scope: Literal["one", "all"] = "one"
@@ -75,6 +76,7 @@ class NewObjectIn(BaseModel):
     color: str = Field("#111111", pattern=r"^#[0-9a-fA-F]{6}$")
     width: float = Field(3, ge=.2, le=500)
     opacity: float = Field(1, ge=.05, le=1)
+    blend: bool = True
 
 
 class BatchItem(EditIn):
@@ -206,7 +208,7 @@ def add_object(doc_id: str, n: int, new: NewObjectIn):
     doc = store.get(doc_id)
     with doc.lock:
         oid = doc.objects.add(n, new.kind, new.quad, new.asset, new.copy_of, new.points,
-                              new.color, new.width, new.opacity, new.fit)
+                              new.color, new.width, new.opacity, new.fit, new.blend)
         return _changed(doc, n, oid)
 
 

@@ -143,7 +143,7 @@ def test_replace_changes_only_the_picture(make, name):
         if name == "hybrid" and o.id == "i0":  # The whole scan
             continue
         doc.objects.edit(0, o.id, dict(asset=put(doc, Image.new("RGB", (400, 300), RED)),
-                                       fit="stretch"))
+                                       fit="stretch", blend=name not in ("scanned", "hybrid")))
         overlapped = name == "several" and o.id != "i2"
         check(doc, 0, None if overlapped else RED, o.quad, [o.quad, *_covers(doc)])
         doc.move(-1)
@@ -164,7 +164,7 @@ def test_replacement_is_upright(make):
         o = pictures(doc)[-1]
         image = Image.new("RGB", (400, 400), RED)
         image.paste((20, 20, 220), (0, 200, 400, 400))
-        doc.objects.edit(0, o.id, dict(asset=put(doc, image), fit="stretch"))
+        doc.objects.edit(0, o.id, dict(asset=put(doc, image), fit="stretch", blend=name not in ("scanned", "hybrid")))
         q = np.array(o.quad)
         top = q.mean(0) + (q[:2].mean(0) - q.mean(0)) * .5
         bottom = q.mean(0) + (q[2:].mean(0) - q.mean(0)) * .5
@@ -196,7 +196,7 @@ def test_transparent_replacement_shows_what_is_behind(make):
     o = pictures(doc)[0]
     ghost = Image.new("RGBA", (100, 100), (*RED, 0))
     ghost.paste((*RED, 255), (0, 0, 50, 100))
-    doc.objects.edit(0, o.id, dict(asset=put(doc, ghost), fit="stretch"))
+    doc.objects.edit(0, o.id, dict(asset=put(doc, ghost), fit="stretch", blend=name not in ("scanned", "hybrid")))
     q = np.array(o.quad)
     data = check(doc, 0, None, None, [o.quad])
     for shown in (doc.current(0), second(data, 0, (doc.page(0)["width"], doc.page(0)["height"]))):
@@ -237,7 +237,7 @@ def test_phone_photo_keeps_its_turn(make):
                                                         exif=exif.tobytes()), "p.jpg")["id"]
         meta = assets.read(doc.objects.assets, key)
         assert (meta["width"], meta["height"]) == (300, 400)
-        doc.objects.edit(0, "i0", dict(asset=key, fit="stretch"))
+        doc.objects.edit(0, "i0", dict(asset=key, fit="stretch", blend=name not in ("scanned", "hybrid")))
         o = doc.objects.get(0, "i0")
         c, half = np.mean(o.quad, 0), np.ptp(np.array(o.quad), 0) / 4
         shown = doc.current(0)
@@ -250,10 +250,10 @@ def test_other_formats(make):
     doc = make("single")
     image = Image.new("RGB", (120, 90), RED)
     for kind in ("WEBP", "HEIF"):
-        doc.objects.edit(0, "i0", dict(asset=put(doc, image, kind, quality=95), fit="stretch"))
+        doc.objects.edit(0, "i0", dict(asset=put(doc, image, kind, quality=95), fit="stretch", blend=name not in ("scanned", "hybrid")))
         assert np.abs(middle(doc.current(0), doc.objects.get(0, "i0").quad) - RED).max() < 14
     cmyk = Image.new("CMYK", (90, 60), (0, 230, 230, 20))
-    doc.objects.edit(0, "i0", dict(asset=put(doc, cmyk, "JPEG", quality=95), fit="stretch"))
+    doc.objects.edit(0, "i0", dict(asset=put(doc, cmyk, "JPEG", quality=95), fit="stretch", blend=name not in ("scanned", "hybrid")))
     assert middle(doc.current(0), doc.objects.get(0, "i0").quad)[0] > 150
     for bad in (b"", b"not a picture", pdfs.data(image)[:200]):
         with pytest.raises(ValueError):
@@ -345,7 +345,7 @@ def test_flip_fade_delete_restore(make):
 def test_nested_edit_leaves_the_other_use_alone(make):
     doc = make("nested")
     a, b = pictures(doc)
-    doc.objects.edit(0, a.id, dict(asset=put(doc, Image.new("RGB", (30, 20), RED)), fit="stretch"))
+    doc.objects.edit(0, a.id, dict(asset=put(doc, Image.new("RGB", (30, 20), RED)), fit="stretch", blend=name not in ("scanned", "hybrid")))
     check(doc, 0, RED, a.quad, [a.quad])
     assert np.abs(middle(doc.current(0), b.quad) - (128, 128, 0)).max() < 8
     text = pdf.open(stream=export(doc, "pdf", 0, 95, False)[0], filetype="pdf")[0].get_text()
@@ -409,7 +409,7 @@ def test_scan_text_and_pictures_together(make):
     """The scan stays one untouched picture; edits are placed over it."""
     doc = make("scanned")
     region = next(r for r in doc.regions(0) if r["level"] == "line" and "Coast" in r["text"])
-    doc.objects.edit(0, "r1", dict(asset=put(doc, Image.new("RGB", (400, 300), RED))))
+    doc.objects.edit(0, "r1", dict(asset=put(doc, Image.new("RGB", (400, 300), RED)), blend=False))
     doc.edit(0, region["id"], "Walking the New Coast")
     o = doc.objects.get(0, "r1")
     line = np.array(region["quad"]) + [[-9, -9], [60, -9], [60, 9], [-9, 9]]   # It gets longer
@@ -440,7 +440,7 @@ def test_image_files_take_pictures_too(store):
     raw = pdfs.data(image, "JPEG", quality=92)
     doc = store.create(raw, "scan.jpg")
     o = max(doc.objects.list(0), key=lambda o: np.ptp(np.array(o.quad)[:, 0]))
-    doc.objects.edit(0, o.id, dict(asset=put(doc, Image.new("RGB", (400, 300), RED))))
+    doc.objects.edit(0, o.id, dict(asset=put(doc, Image.new("RGB", (400, 300), RED)), blend=False))
     assert np.abs(middle(doc.current(0), o.quad) - RED).max() < 14
     keep = outside(doc.original(0).shape, *_covers(doc))
     assert np.array_equal(doc.current(0)[keep], doc.original(0)[keep])
@@ -476,7 +476,7 @@ def test_exported_file_opens_again(make, store):
     again = store.create(data, "again.pdf")
     assert len(pictures(again)) == 2
     o = min(pictures(again), key=lambda o: o.quad[0][0])
-    again.objects.edit(0, o.id, dict(asset=put(again, Image.new("RGB", (9, 6), RED)), fit="stretch"))
+    again.objects.edit(0, o.id, dict(asset=put(again, Image.new("RGB", (9, 6), RED)), fit="stretch", blend=name not in ("scanned", "hybrid")))
     check(again, 0, RED, o.quad, [o.quad])
 
 

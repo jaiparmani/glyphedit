@@ -32,8 +32,8 @@ def sample():
     return doc.tobytes()
 
 
-def edit(data, number, target, value, font=None):
-    result = change(data, number, target, value, font)
+def edit(data, number, target, value, font=None, kerns=None):
+    result = change(data, number, target, value, font, kerns)
     require(len(result) <= LIMIT, "Result exceeds 20 MB.")
     return result
 
