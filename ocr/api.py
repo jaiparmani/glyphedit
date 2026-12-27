@@ -4,6 +4,7 @@ import os
 from typing import Literal
 from urllib.parse import quote
 
+import numpy as np
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
@@ -13,7 +14,7 @@ from objects import assets
 from . import registry, review, samples
 from .catalog import catalog
 from .documents import MAX_BYTES, Blocked, Conflict, Missing, NeedsPassword, png, store
-from .export import export, provenance
+from .export import export, final, provenance
 
 router = APIRouter(prefix="/api")
 
@@ -163,11 +164,15 @@ def delete_document(doc_id: str):
 
 @router.get("/documents/{doc_id}/pages/{n}/image")
 def page_image(doc_id: str, n: int, original: bool = False, without: str | None = None,
-               width: int | None = Query(None, ge=32, le=2000)):
-    """The page as edited. `without` leaves one picture out, for moving it on screen."""
+               width: int | None = Query(None, ge=32, le=2000), label: bool = False):
+    """The page as edited. `without` leaves one picture out, for moving it on screen.
+    `label` adds the visible note an export would add."""
     doc = store.get(doc_id)
     if width:                                  # A small picture for the list of pages
         return Response(doc.thumbnail(n, width), media_type="image/png")
+    if label and not original:
+        with doc.lock:
+            return Response(png(np.asarray(final(doc, n, True))), media_type="image/png")
     return Response(png(doc.original(n) if original else doc.current(n, without)),
                     media_type="image/png")
 

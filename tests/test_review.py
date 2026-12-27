@@ -124,10 +124,15 @@ def test_official_records_get_notes_and_keep_their_content(client, poster, monke
     target = line(regions, "Ferry")
     assert client.post(f"{base}/pages/0/edits", headers=WRITE,
                        json=dict(region_id=target["id"], text="x")).status_code == 403
+    before = client.get(base).json()
     doc = client.put(f"{base}/pages/0/regions/{target['id']}/note", headers=WRITE,
                      json=dict(text="Winter boats")).json()
     assert doc["notes"][0]["original"] == target["text"]
     assert (pixels(client, base) == pixels(client, base, True)).all()
+    # The export preview shows the note, under a new address so that no old picture is reused.
+    assert doc["pages"][0]["version"] != before["pages"][0]["version"]
+    shown = client.get(f"{base}/pages/0/image?label=1").content
+    assert shown != client.get(f"{base}/pages/0/image").content
     out = client.post(f"{base}/export", headers=WRITE, json={"format": "pdf"}).content
     page = pdf.open(stream=out)[0]
     notes = [a for a in page.annots() if "Winter boats" in a.info["content"]]

@@ -34,6 +34,7 @@ The object keeps its place in the stacking order and can leave its old clip. For
 
 - 14 kinds of generated PDF: single, several overlapping, repeated, transparent, rotated page and picture, offset origin with a larger unit, clipped and mirrored, nested forms, inline, scanned, hybrid, mixed page sizes, 120 pages, and password-protected. Results are compared in MuPDF and PDFium, including that nothing outside the edit changes.
 - Desktop browser (Chromium only): select, move, resize, rotate, flip, crop, duplicate, delete, replace one or all, HEIC, extract, ZIP, compare, searching scanned pages, undo and redo of a whole session, paste, drop, drawing, passwords, both themes. Desktop Safari and Firefox were not tested.
+- Static build without a server (Chromium, local copy): finding pictures on a scan, replacing one with HEIC, thumbnails, ZIP, PDF export, preview, and reopening after a reload.
 - iPhone Simulator (iPhone 18 Pro, Safari): selecting, moving, pinch zoom, replacing from the photo library, Images panel, export dialog.
 
 ## Open
@@ -41,4 +42,3 @@ The object keeps its place in the stacking order and can leave its old clip. For
 - A physical iPhone cannot reach the app: the server only listens on this computer, by design.
 - Vector art and annotations are in the object model but read-only.
 - Region detection on scans is contrast-based. It was tested on generated scans, not on a collection of real ones. Pale pictures on white paper can be missed; mark those by hand.
-- The GitHub Pages version does not include picture editing.

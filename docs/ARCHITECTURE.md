@@ -24,6 +24,9 @@ ocr/
   typography.py        Ink, colour, baseline, spacing, blur and grain measurement
   catalog.py           Installed + bundled fonts, disk-cached metrics
   engines/             paddle.py, onnx.py, fontmatch.py, inpaint.py, render.py
+  standin.py           A full font for PDFs that lack a letter
+  review.py            Corrections, batch edits, reset, notes
+  journal.py           Logs without document text
   documents.py         Import, storage, snapshots, undo/redo, compositing
   export.py            PNG, JPEG, PDF and provenance metadata
   sensitive.py         Declines identity, banking and similar documents
@@ -36,6 +39,8 @@ objects/
   pages.py             Lists, edits, composes and extracts the objects of a document
 frontend/              React + TypeScript + Konva editor (Vite)
 fonts/                 Bundled open-source fonts with their licences
+benchmarks/            Synthetic pages with known answers, measurements, results
+showcase/              Hard examples and the page that shows them
 tests/                 Fixtures, unit, API and visual regression tests
 ```
 
@@ -168,5 +173,6 @@ Region ids on image pages are stable. After an exact edit, call `detect` again f
 | `GET /api/documents/{id}/images.zip` | Every different picture once |
 | `POST /api/documents/{id}/assets` | Upload a replacement; `GET .../assets/{key}` shows it |
 | `GET /api/documents/{id}/pages/{n}/image?without={oid}` | The page with one picture left out |
+| `GET /api/documents/{id}/pages/{n}/image?label=1` | The page as an export shows it, for Preview |
 
 `POST /api/documents` takes an optional `password` and answers 401 when one is needed.

@@ -1,5 +1,6 @@
-import { memo, useCallback, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, extractUrl, sourceUrl, zipUrl } from '../api'
+import { address, inBrowser } from '../backend'
 import '../images-panel.css'
 import { filterImages, imagePages, numberByPage, pendingNote, sizeInMm } from '../state/imageList'
 import { store, useStore } from '../state/store'
@@ -178,9 +179,32 @@ const resetLabel = (o: PageObject) => (o.origin === 'added' ? 'Remove' : o.visib
 
 function Thumbnail({ url }: { url: string }) {
   const [failed, setFailed] = useState(false)
+  const [src, setSrc] = useState(inBrowser ? null : url)
+  const box = useRef<HTMLSpanElement>(null)
+  // The engine in the browser has no addresses, so ask it once the row comes into view.
+  useEffect(() => {
+    if (!inBrowser) return
+    let live = true
+    let drop = () => {}
+    const seen = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return
+      seen.disconnect()
+      address(url).then(({ url: local, release }) => {
+        if (!live) return release()
+        drop = release
+        setSrc(local)
+      }, () => live && setFailed(true))
+    }, { rootMargin: '200px' })
+    seen.observe(box.current!)
+    return () => {
+      live = false
+      seen.disconnect()
+      drop()
+    }
+  }, [url])
   return (
-    <span className={failed ? 'thumb failed' : 'thumb'}>
-      {!failed && <img alt="" loading="lazy" decoding="async" src={url} onError={() => setFailed(true)} />}
+    <span ref={box} className={failed ? 'thumb failed' : 'thumb'}>
+      {!failed && src && <img alt="" loading="lazy" decoding="async" src={src} onError={() => setFailed(true)} />}
     </span>
   )
 }

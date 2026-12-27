@@ -15,8 +15,8 @@ export default defineConfig({
   use: { baseURL: running ?? `http://127.0.0.1:${port}`, trace: 'retain-on-failure', acceptDownloads: true },
   webServer: running ? undefined : {
     command: `../.venv/bin/python -W ignore ../tests/serve.py ${port}`,
-    url: `http://127.0.0.1:${port}/healthz`,
-    timeout: 60_000,
+    url: `http://127.0.0.1:${port}/api/ready`,
+    timeout: 180_000,
     env: { GLYPHEDIT_LOG: 'ERROR' },
   },
   projects: [

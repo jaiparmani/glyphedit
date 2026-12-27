@@ -124,6 +124,10 @@ export const imageUrl = (id: string, n: number, version: string, original = fals
 /** A small picture of a page. */
 export const thumbUrl = (id: string, n: number, version: string) => `${imageUrl(id, n, version)}&width=160`
 
+/** The page as an export shows it, with the visible label if wanted. */
+export const previewUrl = (id: string, n: number, version: string, label: boolean) =>
+  `${imageUrl(id, n, version)}${label ? '&label=1' : ''}`
+
 const object = (id: string, n: number, oid: string) => `${page(id, n)}/objects/${encodeURIComponent(oid)}`
 /** The page with one picture left out, to show while it is being moved. */
 export const withoutUrl = (id: string, n: number, version: string, oid: string) =>

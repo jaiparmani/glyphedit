@@ -113,7 +113,8 @@ def _notes(doc, n=None):
     return [e for e in doc.snapshot.get("notes", {}).values() if n in (None, e["page"])]
 
 
-def _page(doc, n, label):
+def final(doc, n, label):
+    """A page as an export shows it, with its notes and label."""
     if _notes(doc, n):                         # Draw the notes exactly as the PDF shows them
         info = doc.page(n)
         with pdf.open() as out:
@@ -161,7 +162,7 @@ def _options(doc, page):
 
 def _png(doc, page, label, record, metadata=True):
     # Inside a PDF, notes are annotations and the picture itself stays free of them.
-    image = _page(doc, page, label) if metadata else _marked(doc, page, label)
+    image = final(doc, page, label) if metadata else _marked(doc, page, label)
     alpha = doc.folder / "alpha.png"
     if alpha.exists():
         image.putalpha(Image.open(alpha).convert("L"))
@@ -174,7 +175,7 @@ def _png(doc, page, label, record, metadata=True):
 
 
 def _jpeg(doc, page, label, record, quality):
-    image = _page(doc, page, label)
+    image = final(doc, page, label)
     alpha = doc.folder / "alpha.png"
     if alpha.exists():                         # JPEG has no transparency: show white paper
         image = Image.composite(image, Image.new("RGB", image.size, "white"),

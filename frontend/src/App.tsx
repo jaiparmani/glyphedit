@@ -5,6 +5,7 @@ import { ModeBar, TypingBar } from './components/ModeBar'
 import { PasswordDialog } from './components/PasswordDialog'
 import { ThemeButton } from './components/ThemeButton'
 import { Inspector } from './components/Inspector'
+import { PreviewDialog } from './components/PreviewDialog'
 import { Toolbar } from './components/Toolbar'
 import { Thumbnails } from './components/Thumbnails'
 import { Welcome } from './components/Welcome'
@@ -25,6 +26,7 @@ export function App() {
   const input = useRef<HTMLInputElement>(null)
   const [viewport, setViewport] = useState({ w: 0, h: 0 })
   const [exporting, setExporting] = useState(false)
+  const [previewing, setPreviewing] = useState(false)
   const [dragging, setDragging] = useState(false)
   const choose = useCallback(() => input.current?.click(), [])
 
@@ -145,14 +147,22 @@ export function App() {
             if (file) void store.openFile(file)
           }}
         />
-        <button onClick={choose} disabled={!!busy}>Open file</button>
+        <button onClick={choose} disabled={!!busy}>Open<span className="roomy"> file</span></button>
+        <button
+          data-testid="preview-open"
+          disabled={!doc || !!busy}
+          title="See the finished pages"
+          onClick={() => void store.finish().then((saved) => saved && setPreviewing(true))}
+        >
+          Preview
+        </button>
         <button
           className="primary"
           data-testid="export-open"
           disabled={!doc || !!busy}
           onClick={() => void store.finish().then((saved) => saved && setExporting(true))}
         >
-          Export ↓
+          Export<span className="roomy"> ↓</span>
         </button>
       </header>
 
@@ -183,6 +193,15 @@ export function App() {
         <Welcome choose={choose} />
       )}
       {doc && exporting && <ExportDialog onClose={() => setExporting(false)} />}
+      {doc && previewing && (
+        <PreviewDialog
+          onClose={() => setPreviewing(false)}
+          onExport={() => {
+            setPreviewing(false)
+            setExporting(true)
+          }}
+        />
+      )}
       <PasswordDialog />
       {dragging && <div className="drop-hint" aria-hidden="true">{doc ? 'Drop an image to use it here, or a PDF to open it' : 'Drop to open'}</div>}
     </div>

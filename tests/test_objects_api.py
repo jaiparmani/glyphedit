@@ -92,3 +92,20 @@ def test_errors(client):
     assert bad.status_code == 422
     del client.headers["X-GlyphEdit"]
     assert client.put(f"{base}/pages/0/objects/i0", json=dict(hidden=True)).status_code == 403
+
+
+def test_preview_shows_what_an_export_shows(client):
+    doc = upload(client, pdfs.data(pdfs.photo(900, 700)), "photo.png").json()
+    page = f"/api/documents/{doc['id']}/pages/0"
+    image = lambda query="": Image.open(io.BytesIO(client.get(f"{page}/image{query}").content)).convert("RGB")
+    assert image("?label=1").tobytes() == image().tobytes()          # Nothing changed, no label
+    asset = client.post(f"/api/documents/{doc['id']}/assets", files=dict(
+        file=("red.png", pdfs.data(Image.new("RGB", (90, 60), RED))))).json()
+    added = client.post(f"{page}/objects", json=dict(
+        kind="image", asset=asset["id"], quad=[[50, 50], [350, 50], [350, 250], [50, 250]]))
+    assert added.status_code == 200
+    for label, query in ((True, "?label=1"), (False, "")):
+        done = client.post(f"/api/documents/{doc['id']}/export", json=dict(format="png", label=label))
+        assert Image.open(io.BytesIO(done.content)).convert("RGB").tobytes() == image(query).tobytes()
+    assert image("?label=1").tobytes() != image().tobytes()
+    assert image("?original=1&label=1").tobytes() == image("?original=1").tobytes()
