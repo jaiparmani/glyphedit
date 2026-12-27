@@ -300,7 +300,7 @@ class TextureInpainter:
             usual = float(np.median(off))
             weight = 1 / (1 + (off / (3 * usual + 1)) ** 2)
         limit = max(14, 7 * usual)
-        if limit > 40:
+        if limit > 50:
             return None                        # Among strong patterns nothing is odd
         fits = A[off < limit] @ fit
         if len(fits) < .6 * len(off):
@@ -335,11 +335,13 @@ class TextureInpainter:
             m.astype(np.float32), 0, H * s - h, 0, W * s - w, cv2.BORDER_CONSTANT, value=(fill,) * 3
         ).reshape(H, s, W, s, 3), 3), 1)
         low, high = cut(lows, 1e6, np.min), cut(highs, -1e6, np.max)
-        near = np.ones((3, 3), np.uint8)
+        step = 3
         wide = np.ones((13, 13), np.uint8)
         low, high = cv2.erode(low, wide), cv2.dilate(high, wide)
         empty = low[..., 0] > 1e5
         while empty.any() and not empty.all():
+            near = np.ones((step, step), np.uint8)
+            step += 2                          # Larger steps deep inside a large hole
             low = np.where(empty[..., None], cv2.erode(low, near), low)
             high = np.where(empty[..., None], cv2.dilate(high, near), high)
             empty = low[..., 0] > 1e5
