@@ -79,7 +79,7 @@ def halo(image, mask, avoid):
     if not ink.any() or beyond.sum() < 400 or TextureInpainter._is_drawn(image, any_ink):
         return mask
     source = image.astype(np.float32)
-    if _pattern(source @ GREY, ~any_ink) > 8:
+    if _pattern(source @ GREY, ~any_ink) > 7.5:
         return mask                            # A photo hides ripples better than any filling
     near = (cv2.dilate(ink, square(35)) > 0) & ~any_ink
     paper = TextureInpainter._smooth(source, ~any_ink & (beyond | ~near), 6.)
@@ -598,7 +598,7 @@ class TextureInpainter:
         step = size
         spots = [(min(y, H - size), min(x, W - size)) for y in range(0, H, step) for x in range(0, W, step)]
         spots = sorted({(y, x) for y, x in spots if (gap[y:y+size, x:x+size] > .5).sum() > 4})
-        most = 48
+        most = 32
         if len(spots) > most:
             spots = [spots[i] for i in np.linspace(0, len(spots) - 1, most).astype(int)]
         reach = 5 * size
@@ -669,6 +669,7 @@ class TextureInpainter:
                 found = list(pool.map(look, spots))
         every = list(dict.fromkeys(shift for rank in range(11) for part in found
                                    for shift in part[rank:rank + 1] if shift != (0, 0)))
+        every = every[:72]
         # Simple moves in case the search saw too little.
         for k in (1, 2, 3, 5, 8, 13, 21):
             every += [(0, k * far), (0, -k * far)] * (k * far < w) + [(k * far, 0), (-k * far, 0)] * (k * far < h)
@@ -749,10 +750,10 @@ class TextureInpainter:
 
         weight, strain = trust, 1.
         table = costs(choice, weight)
-        best = settle(table, choice, 4)
+        best = settle(table, choice, 3)
         for turn in range(2):
             use = np.bincount(best, minlength=len(choice))
-            keep = np.argsort(-use, kind="stable")[:max(8, min(48, int((use > 0).sum())))]
+            keep = np.argsort(-use, kind="stable")[:max(8, min(32, int((use > 0).sum())))]
             choice = choice[keep]
             best = np.argsort(keep, kind="stable")[np.searchsorted(np.sort(keep), best)] \
                 if np.isin(best, keep).all() else table[keep].argmin(0)
@@ -763,7 +764,7 @@ class TextureInpainter:
             weight = trust.copy()
             weight[cells] = .35
             table = costs(choice, weight)
-            best = settle(table, choice, 4)
+            best = settle(table, choice, 3 + turn)
         field = np.zeros(full.shape, np.int32)
         field[full] = choice[best]
         # The rim takes the shift of the nearest removed pixel.
