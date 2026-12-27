@@ -394,7 +394,7 @@ def harvest(image, model, neighbours):
                     if not own and all(tried[face.id, c] >= ENOUGH for c in word.text):
                         continue
                     for char, glyph in _letters(image, quad, word, base, face, style, ratio,
-                                                row.line.ink, sag, model.finish,
+                                                row.line, sag, model.finish,
                                                 _rgb(style.color), model.light):
                         # A letter of another weight has the right outline but too much or too
                         # little ink, compared with the letters of the region itself.
@@ -440,7 +440,7 @@ def _size(row, table):
     return float(-(m * y).sum() / max(1e-9, (m ** 2).sum()))
 
 
-def _letters(image, quad, word, base, font, style, ratio, ink, sag, finish, colour, light):
+def _letters(image, quad, word, base, font, style, ratio, line, sag, finish, colour, light):
     """Split a word whose letters do not touch. Yields (character, Glyph)."""
     table = catalog.metrics[catalog.row[font.id]]
     size, stretch = style.size, style.stretch
@@ -449,8 +449,8 @@ def _letters(image, quad, word, base, font, style, ratio, ink, sag, finish, colo
         return
     pad = 2
     crop = _cut(image, quad, word, pad, SPRITE * ratio, sag)
-    alpha, _, _ = typo.separate(crop, ink)
-    rest = _rest(crop, alpha, colour, light)
+    alpha, _, _ = typo.separate(crop, line.ink, line.other)
+    rest = _rest(crop, alpha, colour, light) if line.other is None else np.zeros_like(crop, np.float32)
     upright = ratio == 1 and _upright(quad, sag)
     count, labels, stats, _ = cv2.connectedComponentsWithStats((alpha > .35).astype(np.uint8))
     parts = sorted([(s[0], s[0] + s[2], [i]) for i, s in enumerate(stats)
@@ -819,9 +819,34 @@ def background(image, model, avoid):
         reach = int(max(40, 2 * model.style.size))   # Room to look for clean paper
         a, b = max(0, xs.min() - reach), max(0, ys.min() - reach)
         c, d = min(image.shape[1], xs.max() + reach), min(image.shape[0], ys.max() + reach)
-        filled = registry.get("inpaint").fill(image[b:d, a:c], mask[b:d, a:c], avoid[b:d, a:c])
+        there = slice(b, d), slice(a, c)
+        others = {i: r.line for i, r in enumerate(model.rows) if r.line.other is not None}
+        if others:
+            filled = _under(image[there], model, others, mask[there], avoid[there], (a, b))
+        else:
+            filled = registry.get("inpaint").fill(image[there], mask[there], avoid[there])
         model.paper = (filled, int(a), int(b))
     return model.paper
+
+
+def _under(crop, model, lines, mask, avoid, corner):
+    """Remove text but leave a stamp that crosses it: clean paper first, then the stamp again."""
+    line = next(iter(lines.values()))
+    pixels = crop.astype(np.float32)
+    paper = np.median(pixels[(mask == 0) & (avoid == 0)], 0) if ((mask == 0) & (avoid == 0)).any() else line.paper
+    text, stamp = typo.unmix(pixels - paper, line.ink - paper, line.other)
+    marks = cv2.dilate((stamp > .2).astype(np.uint8), np.ones((5, 5), np.uint8))
+    marks[(mask == 0) & (avoid > 0)] = 0       # Print of other lines stays as it is
+    clean = registry.get("inpaint").fill(crop, mask, np.maximum(avoid, marks * 255))
+    # Black letters hide the stamp below them. Its strokes are continued across the gap.
+    hidden = ((text > .5) & (mask > 0)).astype(np.uint8)
+    seen = np.where((stamp > .12) & (hidden == 0), stamp, 0)
+    reach = 2 * int(cv2.distanceTransform(hidden, cv2.DIST_L2, 3).max() + 1.5) + 1
+    joined = cv2.morphologyEx(seen, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (reach, reach)))
+    guess = cv2.inpaint((seen * 255).astype(np.uint8), hidden, 4, cv2.INPAINT_TELEA).astype(np.float32) / 255
+    stamp = np.where(hidden > 0, np.maximum(joined, guess), seen).astype(np.float32)
+    again = clean.astype(np.float32) + cv2.GaussianBlur(stamp, (0, 0), .4)[..., None] * line.other
+    return np.where(mask[..., None] > 0, np.clip(np.round(again), 0, 255), crop).astype(np.uint8)
 
 
 def page_ink(shape, rows):
@@ -866,13 +891,13 @@ def _within(rest, own, others=None):
 
 def _sprite(image, model, word):
     pad = 2
-    ink = model.rows[word.row].line.ink
+    line = model.rows[word.row].line
     crop = _cut(image, model.quad, word, pad, SPRITE, model.sag)
-    alpha, _, _ = typo.separate(crop, ink)
+    alpha, _, _ = typo.separate(crop, line.ink, line.other)
     solid = alpha > .35
     if model.press is not None and model.press.rough:   # Streaks of wood can be as light as the paint
         solid &= typo.clean(alpha, pad * SPRITE, alpha.shape[0] - 2 * pad * SPRITE)[1]
-    rest = _within(_rest(crop, alpha, _rgb(model.style.color), model.light), solid)
+    rest = _within(_rest(crop, alpha, _rgb(model.style.color), model.light) * (line.other is None), solid)
     # Keep faint paper texture around the word out of the sprite.
     size = int(2 * SPRITE) | 1
     near = cv2.dilate(solid.astype(np.uint8), np.ones((size, size), np.uint8)) > 0
