@@ -1,4 +1,5 @@
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -7,6 +8,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 # Keep test documents out of the user's data, but share the slow-to-build font cache.
 _data = Path(os.environ.setdefault("GLYPHEDIT_DATA", tempfile.mkdtemp(prefix="glyphedit-")))
+# Measuring every font takes minutes, so start from the copy the app keeps. It is checked against
+# the installed fonts and rebuilt if anything differs.
+if not (_data / "cache").exists() and (ROOT / ".data" / "cache").exists():
+    shutil.copytree(ROOT / ".data" / "cache", _data / "cache")
 
 import numpy as np
 import pytest

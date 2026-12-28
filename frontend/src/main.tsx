@@ -1,8 +1,8 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
-import { EngineStatus } from './components/EngineStatus'
 import { applyTheme } from './state/theme'
+import { EngineStatus } from './components/EngineStatus'
 import './styles.css'
 import './objects.css'
 

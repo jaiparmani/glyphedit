@@ -1,4 +1,8 @@
-"""Maintainer tool: download the bundled open-source fonts. The app never runs this."""
+"""Maintainer tool: download the bundled open-source fonts. The app never runs this.
+
+    python fonts/fetch.py                  fetch every family again, from the newest commit
+    python fonts/fetch.py ofl/tinos ...    add families, from the commit already in SOURCES.json
+"""
 import json
 import sys
 import urllib.parse
@@ -14,7 +18,13 @@ ofl/opensans ofl/roboto ofl/oswald ofl/anton ofl/bebasneue ofl/archivonarrow ofl
 ofl/lato ofl/worksans ofl/inter ofl/leaguegothic ofl/librefranklin ofl/sourcesans3
 ofl/barlowcondensed ofl/fjallaone ofl/courierprime ofl/unifrakturcook ofl/playfairdisplaysc
 ofl/arimo ofl/cousine
+ofl/tinos ofl/carlito ofl/caladea ofl/gelasio
+ofl/poppins ofl/nunito ofl/raleway
+ofl/notosansdevanagari ofl/notoserifdevanagari
 """.split()
+# Drop-in metrics for the fonts of ordinary office documents: Arimo is Arial and Helvetica,
+# Tinos is Times New Roman, Cousine is Courier New, Carlito is Calibri, Caladea is Cambria and
+# Gelasio is Georgia.
 STYLES = ("Regular", "Bold", "Italic", "BoldItalic", "Black", "Medium", "SemiBold")
 
 
@@ -23,11 +33,16 @@ def get(url):
         return r.read()
 
 
-def main():
-    tree = json.loads(get("https://api.github.com/repos/google/fonts/git/trees/main?recursive=1"))
+def main(only):
+    saved = HERE / "SOURCES.json"
+    old = json.loads(saved.read_text()) if only else {"commit": "main", "files": []}
+    tree = json.loads(get("https://api.github.com/repos/google/fonts/git/trees/%s?recursive=1"
+                          % old["commit"]))
     files = [t["path"] for t in tree["tree"] if t["type"] == "blob"]
-    sources = {"repository": "https://github.com/google/fonts", "commit": tree["sha"], "files": []}
-    for family in FAMILIES:
+    commit = tree["sha"] if not only else old["commit"]
+    sources = {"repository": "https://github.com/google/fonts", "commit": commit,
+               "files": [f for f in old["files"] if f.rsplit("/", 1)[0] not in only]}
+    for family in only or FAMILIES:
         picked = [f for f in files if f.rsplit("/", 1)[0] == family and (
             f.endswith((".txt",)) and ("OFL" in f or "LICENSE" in f) or
             f.endswith(".ttf") and ("[" in f or f[:-4].rsplit("-", 1)[-1] in STYLES or "-" not in f))]
@@ -39,9 +54,9 @@ def main():
             out = HERE / f.split("/", 1)[1]
             out.parent.mkdir(exist_ok=True)
             out.write_bytes(get("https://raw.githubusercontent.com/google/fonts/%s/%s"
-                                % (tree["sha"], urllib.parse.quote(f))))
+                                % (commit, urllib.parse.quote(f))))
             sources["files"].append(f)
-    (HERE / "SOURCES.json").write_text(json.dumps(sources, indent=1) + "\n")
+    saved.write_text(json.dumps(sources, indent=1) + "\n")
 
 
-main()
+main(sys.argv[1:])

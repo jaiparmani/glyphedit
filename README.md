@@ -2,8 +2,10 @@
 
 Edit the words and the pictures in a PDF, newspaper clipping, magazine page, poster or photo, and keep the look of the original print. Everything runs on your computer.
 
+**[See hard examples](https://jaiparmani.github.io/glyphedit/showcase/)** · **[Try it in the browser](https://jaiparmani.github.io/glyphedit/)** · [Accuracy](ACCURACY_REPORT.md) · [Limits](KNOWN_LIMITATIONS.md)
+
 - **Images and scans** (PNG, JPEG, WebP, scanned PDF): text is found with PaddleOCR, the typeface is matched, and your new words are drawn into the original picture at full resolution.
-- **PDFs with real text**: the exact editor rewrites the PDF text itself with its own embedded font.
+- **PDFs with real text**: the exact editor rewrites the PDF text itself with its own embedded font. If that font lacks a letter, you are offered the full font first.
 - **Pictures in PDFs and scans**: select, replace, extract, crop, move, resize, rotate, flip, fade, copy or delete them. Text, vector art and other pictures stay as they are.
 
 ## Run on macOS or Linux

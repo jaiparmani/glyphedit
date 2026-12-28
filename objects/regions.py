@@ -53,7 +53,7 @@ class ContrastRegions:
             spread = float(-(counts[counts > 0] * np.log2(counts[counts > 0])).sum()) / 5
             photo = spread > .55 and fill > .7
             sure = float(np.clip(.35 + .3 * fill + .25 * spread + .1 * ink.mean(), 0, .98))
-            found.append((quad / k, sure, "photo" if photo else "graphic"))
+            found.append((self._reach_out(lab, quad, paper) / k, sure, "photo" if photo else "graphic"))
         return self._merge(found)
 
     @staticmethod
@@ -77,15 +77,48 @@ class ContrastRegions:
         fill = len(xs) / (w * h)
         hull = cv2.convexHull(np.stack([xs, ys], 1).astype(np.int32))
         (cx, cy), (rw, rh), turn = cv2.minAreaRect(hull)
-        if rw * rh > 0 and len(xs) / (rw * rh) > fill + .06 and len(xs) / (rw * rh) > .85:
-            if turn > 45:
-                rw, rh, turn = rh, rw, turn - 90
+        if turn > 45:
+            rw, rh, turn = rh, rw, turn - 90
+        turned = min(1., len(xs) / max(1., (rw + 1) * (rh + 1)))
+        # Long pictures on a slightly crooked page gain little, but every bit of it is real.
+        if turned > .85 and (turned > fill + .06 or abs(turn) > .4 and turned > .94 and
+                             turned > fill + .3 * abs(np.sin(np.radians(turn)))):
             c, s = np.cos(np.radians(turn)), np.sin(np.radians(turn))
             u, v = np.array([c, s]) * (rw + 1) / 2, np.array([-s, c]) * (rh + 1) / 2
             middle = np.array([cx + x + .5, cy + y + .5])
             return np.array([middle - u - v, middle + u - v, middle + u + v, middle - u + v]), \
-                min(1., len(xs) / (rw * rh))
+                turned
         return flat, fill
+
+    @staticmethod
+    def _reach_out(lab, quad, paper):
+        """Move sides outwards to a faint edge, such as a pale sea at the foot of a drawing."""
+        quad = quad.copy()
+        for side in range(4):
+            a, b = quad[side], quad[(side + 1) % 4]
+            along = b - a
+            length = np.hypot(*along)
+            inside = quad.mean(0) - (a + b) / 2
+            deep = np.hypot(*inside) * 2
+            out = -inside / max(1e-6, np.hypot(*inside))
+            far = int(min(.35 * deep, 90)) + 12
+            t = np.arange(far, dtype=np.float32)
+            u = np.linspace(.12, .88, max(8, int(length * .5)), dtype=np.float32)
+            points = a + u[:, None, None] * along + t[None, :, None] * out
+            strip = cv2.remap(lab, np.float32(points[..., 0]), np.float32(points[..., 1]),
+                              cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            line = np.median(strip, 0)
+            for end in range(far - 9, 3, -1):
+                after = line[end + 2:end + 9]
+                level = after.mean(0)
+                if np.abs(after - level).max() > 3 or np.linalg.norm(level - paper) > 16:
+                    continue
+                gap = np.linalg.norm(line[1:end - 1] - level, axis=1)
+                if len(gap) and gap.min() > 9 and np.linalg.norm(line[end - 2] - line[end + 2]) > 8:
+                    quad[side] += out * (end + .5)
+                    quad[(side + 1) % 4] += out * (end + .5)
+                    break
+        return quad
 
     @staticmethod
     def _merge(found):

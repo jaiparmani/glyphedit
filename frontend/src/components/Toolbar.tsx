@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { fitView, zoomAt } from '../geometry'
 import { store, useStore } from '../state/store'
 import type { Level } from '../types'
@@ -55,9 +55,13 @@ export function Toolbar({ viewport }: { viewport: { w: number; h: number } }) {
   )
 }
 
-/** Shows the untouched page while pressed, by mouse or keyboard. */
+/** Shows the untouched page while held, or until the next tap after a short one. */
 function CompareButton() {
   const [held, setHeld] = useState(false)
+  const pressed = useRef({ at: 0, was: false })
+  const release = () => {
+    if (Date.now() - pressed.current.at > 350 || pressed.current.was) setHeld(false)
+  }
   useEffect(() => {
     store.set({ compare: held })
     return () => store.set({ compare: false })
@@ -65,21 +69,22 @@ function CompareButton() {
   return (
     <button
       aria-pressed={held}
-      title="Hold to see the original page"
-      onPointerDown={() => setHeld(true)}
-      onPointerUp={() => setHeld(false)}
-      onPointerLeave={() => setHeld(false)}
+      data-testid="compare"
+      title="Hold, or tap, to see the original page"
+      onPointerDown={() => {
+        pressed.current = { at: Date.now(), was: held }
+        setHeld(true)
+      }}
+      onPointerUp={release}
       onPointerCancel={() => setHeld(false)}
-      onBlur={() => setHeld(false)}
       onKeyDown={(e) => {
         if (e.key === ' ' || e.key === 'Enter') {
           e.preventDefault()
-          setHeld(true)
+          if (!e.repeat) setHeld((now) => !now)
         }
       }}
-      onKeyUp={() => setHeld(false)}
     >
-      Hold to compare
+      {held ? 'Showing original' : 'Compare'}
     </button>
   )
 }

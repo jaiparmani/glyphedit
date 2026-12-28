@@ -27,6 +27,8 @@ export interface Style {
   fit: 'none' | 'shrink'
   texture: boolean
   reuse: boolean
+  /** Bold and italic words keep their own weight and slant. */
+  mixed: boolean
 }
 
 export interface Region {
@@ -40,6 +42,17 @@ export interface Region {
   children: string[]
   align: string
   mode: Mode
+  /** The text was put right by hand; `recognised` is what was read. */
+  corrected?: boolean
+  recognised?: string
+}
+
+export interface Note {
+  page: number
+  region_id: string
+  quad: Quad
+  original: string
+  text: string
 }
 
 export interface Edit {
@@ -129,6 +142,9 @@ export interface Doc {
   kind: 'image' | 'pdf'
   pages: Page[]
   edits: Edit[]
+  /** Visible corrections beside the text, for pages that must not be altered. */
+  notes: Note[]
+  objects: { id: string; page: number; type: string }[]
   history: { label: string; time: string; page: number }[]
   cursor: number
   can_undo: boolean
@@ -142,11 +158,18 @@ export interface Match {
   font: FontInfo
   score: number
   style: Style
+  /** The office font this one replaces letter for letter, if any. */
+  like: string | null
 }
 
 export interface Typography {
   style: Style
   matches: Match[]
+  /** False when no available font is a real match. */
+  sure: boolean
+  /** The line mixes weights or italics. */
+  mixed: boolean
+  words: { text: string; font: FontInfo }[]
   measured: { stroke: number; slant: number; blur: number; line_spacing: number }
 }
 

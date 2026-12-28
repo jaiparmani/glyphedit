@@ -2,6 +2,8 @@ import { inBrowser, request } from './backend'
 import type { Asset, Doc, ExportFormat, FontInfo, ObjectChange, ObjectResult, PageObject, Point, Quad, RecentDoc, Region, Sample, Style, Typography } from './types'
 
 export class ApiError extends Error {
+  /** Set when the PDF lacks letters and this full font could be used instead. */
+  font?: { family: string; style: string; same: boolean }
   constructor(message: string, readonly status: number) {
     super(message)
   }
@@ -12,20 +14,79 @@ export const isAbort = (error: unknown) => (error as { name?: string } | null)?.
 async function send(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers)
   if (init.method && init.method !== 'GET') headers.set('X-GlyphEdit', '1')
-  let response: Response
-  try {
-    response = await request(path, { ...init, headers })
-  } catch (error) {
-    if (isAbort(error)) throw error
-    if (inBrowser) throw new ApiError((error as Error).message, 0)
-    throw new ApiError('Cannot reach GlyphEdit. Check that it is still running.', 0)
+  const reading = !init.method || init.method === 'GET'
+  for (let attempt = 0; ; attempt++) {
+    const limit = timeLimit(init.signal, inBrowser ? 0 : LIMIT)
+    try {
+      const response = await request(path, { ...init, headers, signal: limit.signal })
+      // Reading twice is harmless, so short interruptions go unnoticed. Changes are never resent.
+      if (reading && RESTARTING.has(response.status) && attempt < RETRIES) {
+        await pause(attempt, init.signal)
+        continue
+      }
+      if (!response.ok) {
+        const copy = response.clone()
+        const failed = new ApiError(await detail(response), response.status)
+        failed.font = (await copy.json().catch(() => null))?.font
+        throw failed
+      }
+      return response
+    } catch (error) {
+      if (error instanceof ApiError) throw error
+      if (limit.expired()) throw new ApiError('This is taking too long. Your saved edits are safe. Try again.', 0)
+      if (isAbort(error)) throw error
+      if (inBrowser) throw new ApiError((error as Error).message, 0)
+      if (reading && attempt < RETRIES) {
+        await pause(attempt, init.signal)
+        continue
+      }
+      throw new ApiError(
+        navigator.onLine === false
+          ? 'You are offline. Your saved edits are safe. Reconnect, then try again.'
+          : 'Cannot reach GlyphEdit. Your saved edits are safe. Check that it is running, then try again.', 0)
+    } finally {
+      limit.clear()
+    }
   }
-  if (!response.ok) throw new ApiError(await detail(response), response.status)
-  return response
+}
+
+const LIMIT = 240_000
+const RETRIES = 2
+/** A proxy's answers while the server starts again. */
+const RESTARTING = new Set([502, 504])
+
+function timeLimit(outer: AbortSignal | null | undefined, ms: number) {
+  if (!ms) return { signal: outer ?? undefined, expired: () => false, clear: () => undefined }
+  const controller = new AbortController()
+  let late = false
+  const stop = () => controller.abort(outer?.reason)
+  if (outer?.aborted) stop()
+  outer?.addEventListener('abort', stop)
+  const timer = setTimeout(() => {
+    late = true
+    controller.abort()
+  }, ms)
+  return {
+    signal: controller.signal,
+    expired: () => late,
+    clear() {
+      clearTimeout(timer)
+      outer?.removeEventListener('abort', stop)
+    },
+  }
+}
+
+async function pause(attempt: number, signal?: AbortSignal | null) {
+  await new Promise((resolve) => setTimeout(resolve, 400 * 3 ** attempt))
+  signal?.throwIfAborted()
 }
 
 async function detail(response: Response): Promise<string> {
-  const fallback = `Request failed (${response.status}).`
+  if (response.status === 401 && !response.headers.get('Content-Type')?.includes('json'))
+    return 'You have been signed out. Reload the page to sign in. Your saved edits are safe.'
+  const fallback = response.status >= 500
+    ? 'GlyphEdit is restarting or overloaded. Your saved edits are safe. Try again in a moment.'
+    : `Request failed (${response.status}).`
   try {
     const text = await response.text()
     try {
@@ -33,7 +94,7 @@ async function detail(response: Response): Promise<string> {
       if (typeof value === 'string') return value
       if (Array.isArray(value)) return value.map((v) => v?.msg ?? String(v)).join(' ')
     } catch {
-      if (text && !text.startsWith('<')) return text.slice(0, 300)
+      if (text && !text.startsWith('<') && response.status < 500) return text.slice(0, 300)
     }
   } catch {
     /* body unreadable */
@@ -59,6 +120,9 @@ export const fontUrl = (fontId: string) =>
 export const provenanceUrl = (id: string) => `${doc(id)}/provenance`
 export const imageUrl = (id: string, n: number, version: string, original = false) =>
   `${page(id, n)}/image?v=${encodeURIComponent(version)}${original ? '&original=1' : ''}`
+
+/** A small picture of a page. */
+export const thumbUrl = (id: string, n: number, version: string) => `${imageUrl(id, n, version)}&width=160`
 
 /** The page as an export shows it, with the visible label if wanted. */
 export const previewUrl = (id: string, n: number, version: string, label: boolean) =>
@@ -95,6 +159,7 @@ export interface EditBody {
   text: string
   quad?: Quad
   style?: Style
+  stand_in?: boolean
 }
 
 /** Reads the file name from a Content-Disposition header, preferring the UTF-8 form. */
@@ -121,7 +186,17 @@ export function saveFile(blob: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }
 
+/** Whether the phone or computer can pass this file on, for example to Files or Mail. */
+export function shareable(file: File): boolean {
+  try {
+    return typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })
+  } catch {
+    return false
+  }
+}
+
 export const api = {
+  health: () => json<{ ok: boolean; hosted?: boolean }>('/api/health'),
   samples: () => json<Sample[]>('/api/samples'),
   openSample: (id: string) => json<Doc>(`/api/samples/${encodeURIComponent(id)}`, { method: 'POST' }),
   documents: () => json<RecentDoc[]>('/api/documents'),
@@ -138,7 +213,7 @@ export const api = {
   typography: (id: string, n: number, rid: string, signal?: AbortSignal) =>
     json<Typography>(`${region(id, n, rid)}/typography`, { signal }),
   fonts: () => json<FontInfo[]>('/api/fonts'),
-  async preview(id: string, n: number, body: Required<EditBody>, signal?: AbortSignal): Promise<PreviewResult> {
+  async preview(id: string, n: number, body: Required<Omit<EditBody, 'stand_in'>>, signal?: AbortSignal): Promise<PreviewResult> {
     const response = await send(`${page(id, n)}/preview`, post(body, signal))
     const [x, y, w, h] = (response.headers.get('X-Patch-Box') ?? '').split(',').map(Number)
     if (![x, y, w, h].every(Number.isFinite)) throw new ApiError('The preview came back without a position.', 500)
@@ -152,6 +227,13 @@ export const api = {
   edit: (id: string, n: number, body: EditBody) => json<Doc>(`${page(id, n)}/edits`, post(body)),
   restore: (id: string, n: number, rid: string) =>
     json<Doc>(`${page(id, n)}/edits/${encodeURIComponent(rid)}`, { method: 'DELETE' }),
+  editMany: (id: string, edits: (EditBody & { page: number })[], label: string) =>
+    json<Doc>(`${doc(id)}/batch`, post({ edits, label })),
+  reset: (id: string, n?: number) => json<Doc>(`${doc(id)}/reset${n === undefined ? '' : `?page=${n}`}`, { method: 'POST' }),
+  correct: (id: string, n: number, rid: string, text: string) =>
+    json<{ regions: Region[]; doc: Doc }>(`${region(id, n, rid)}/text`, { ...post({ text }), method: 'PUT' }),
+  annotate: (id: string, n: number, rid: string, text: string) =>
+    json<Doc>(`${region(id, n, rid)}/note`, { ...post({ text }), method: 'PUT' }),
   undo: (id: string) => json<Doc>(`${doc(id)}/undo`, { method: 'POST' }),
   redo: (id: string) => json<Doc>(`${doc(id)}/redo`, { method: 'POST' }),
   objects: (id: string, n: number, signal?: AbortSignal) => json<PageObject[]>(`${page(id, n)}/objects`, { signal }),
@@ -171,7 +253,7 @@ export const api = {
     const response = await send(url)
     saveFile(await response.blob(), dispositionName(response.headers.get('Content-Disposition'), fallback))
   },
-  async export(id: string, body: { format: ExportFormat; page: number; quality: number; label: boolean }) {
+  async export(id: string, body: { format: ExportFormat; page: number; quality: number; label: boolean; searchable: boolean }) {
     const response = await send(`${doc(id)}/export`, post(body))
     const fallback = `glyphedit.${body.format === 'jpeg' ? 'jpg' : body.format}`
     return {

@@ -157,10 +157,10 @@ button, textarea, select, input[type="text"], input[type="search"], input[type="
 }
 input[type="search"] { width: 100%; }
 button { cursor: pointer; font-weight: 550; }
-button:enabled:hover { border-color: var(--accent-hover); color: var(--accent); }
+@media (hover: hover) { button:enabled:hover { border-color: var(--accent-hover); color: var(--accent); } }
 button:disabled { opacity: .45; cursor: default; }
 button.primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }
-button.primary:enabled:hover { color: var(--on-accent); background: var(--accent-strong); }
+@media (hover: hover) { button.primary:enabled:hover { color: var(--on-accent); background: var(--accent-strong); } }
 button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-strong); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 a { color: var(--accent); }

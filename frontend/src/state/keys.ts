@@ -10,6 +10,7 @@ const MODE_KEYS: Record<string, EditMode> = { v: 'select', t: 'text', i: 'image'
 
 export const SHORTCUTS: [string, string][] = [
   ['V T I A D H', 'Select, text, image, add, draw, pan'],
+  ['Enter', 'Type in the selected text'],
   ['Arrows', 'Move by 1 pt, with Shift by 10 pt'],
   ['Delete', 'Delete the selected object'],
   ['Ctrl/⌘ D', 'Duplicate'],
@@ -54,6 +55,10 @@ export function handleKey(e: KeyboardEvent): boolean {
     return false
   }
   if (e.key === 'PageDown' || e.key === 'PageUp') return void store.setPage(now.page + (e.key === 'PageDown' ? 1 : -1)), true
+  if (now.session && !now.editing && !now.doc.blocked && now.session.region.mode === 'image') {
+    const button = e.target instanceof Element && !!e.target.closest('button, a, summary, input')
+    if (e.key === 'F2' || (e.key === 'Enter' && !button)) return store.type(), true
+  }
   const onButton = e.target instanceof Element && !!e.target.closest('button, a, summary, input')
   if (o && !o.locked) {
     if (e.key === 'Enter' && !onButton) {

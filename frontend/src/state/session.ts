@@ -28,6 +28,6 @@ export const isDirty = (s: Session) =>
 
 /** A match brings its own metrics; the user's colour, alignment and switches stay. */
 export function applyMatch(current: Style, match: Match): Style {
-  const { color, align, wrap, fit, texture, reuse } = current
-  return { ...match.style, color, align, wrap, fit, texture, reuse }
+  const { color, align, wrap, fit, texture, reuse, mixed } = current
+  return { ...match.style, color, align, wrap, fit, texture, reuse, mixed }
 }

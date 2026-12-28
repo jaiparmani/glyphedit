@@ -45,7 +45,7 @@
 }
 
 @media (max-width: 720px) {
-  .app { height: 100dvh; min-height: 0; }
+  .app { height: var(--app-height, 100dvh); min-height: 0; }
   header { padding: 8px max(10px, env(safe-area-inset-left)); gap: 6px; }
   header .brand { font-size: 0; gap: 0; }
   header .name { visibility: visible; font-size: 13px; }
@@ -65,3 +65,51 @@
   aside:not(.open) > :not(.tabs) { display: none; }
 }
 .object-bar .icon { display: inline-block; font-size: 20px; line-height: 1; vertical-align: -2px; }
+
+/* Find and replace, corrections, page pictures. */
+.hits { list-style: none; margin: 6px 0; padding: 0; max-height: 320px; overflow: auto; border: 1px solid var(--border-control); border-radius: 8px; }
+.hits li { padding: 4px 10px; }
+.hits li + li { border-top: 1px solid var(--border-soft); }
+.hits del { color: var(--muted); }
+.hits ins { display: block; text-decoration: none; font-weight: 600; }
+.block input[type="text"] { display: block; width: 100%; margin-top: 4px; }
+.reading { margin-top: 10px; }
+.reading q { color: var(--text); overflow-wrap: anywhere; }
+.meta .like { float: none; margin-left: 6px; }
+.message .again { flex: none; font-size: 14px; border: 1px solid currentColor; border-radius: 8px; }
+.message span { flex: 1; }
+.thumbs { flex: none; display: flex; gap: 8px; padding: 8px 12px; overflow-x: auto; border-top: 1px solid var(--border-soft); background: var(--surface); }
+.thumbs button { flex: none; width: 66px; padding: 5px; font-size: 12px; border-color: transparent; color: var(--muted); }
+.thumbs button[aria-current] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-strong); }
+.thumbs .paper { display: block; width: 100%; max-height: 74px; margin: 0 auto 3px; background: #fff; box-shadow: 0 1px 3px var(--shadow-small); overflow: hidden; }
+.thumbs img { display: block; width: 100%; height: 100%; object-fit: contain; }
+@media (max-width: 720px) {
+  .thumbs { order: 2; padding: 4px 8px; }
+  .thumbs button { width: 48px; min-height: 0; padding: 3px; }
+  .thumbs .paper { max-height: 44px; }
+}
+/* A phone on its side has little height: the panel goes beside the page. */
+@media (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
+  .app { height: var(--app-height, 100dvh); min-height: 0; }
+  header { padding: 2px max(10px, env(safe-area-inset-right)) 2px max(10px, env(safe-area-inset-left)); }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 270px; }
+  .workspace { height: auto; min-height: 0; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 11fr) minmax(0, 10fr); }
+  .workspace > :not(.modes, .toolbar, .typing) { grid-column: 1 / -1; }
+  .modes, .toolbar { flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; padding: 0 6px 0 env(safe-area-inset-left); }
+  .toolbar > *, .toolbar button, .modes button { flex: none; white-space: nowrap; }
+  .thumbs { display: none; }
+  aside { max-height: none; padding: 6px max(10px, env(safe-area-inset-right)) 6px 10px; border-left: 1px solid var(--border); border-top: 0; }
+  aside:not(.open) > :not(.tabs) { display: revert; }
+}
+
+/* While typing on a phone, only the page, Cancel and Done are left. */
+.typing { display: none; }
+@media (pointer: coarse) and (max-width: 720px) {
+  .measured { display: none; }
+  main:has(.typing) .modes, main:has(.typing) .toolbar, main:has(.typing) .thumbs, main:has(.typing) aside { display: none; }
+  .typing { order: 3; display: flex; justify-content: space-between; padding: 4px 12px; background: var(--surface); border-top: 1px solid var(--border); }
+  .typing button { min-width: 110px; }
+}
+@media (pointer: coarse) and (max-height: 500px) and (orientation: landscape) {
+  main:has(.typing) .modes { display: none; }
+}

@@ -1,4 +1,6 @@
 """/api routes. Handlers are plain functions, so slow work runs in worker threads."""
+import errno
+import os
 from typing import Literal
 from urllib.parse import quote
 
@@ -9,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from objects import assets
 
-from . import registry, samples
+from . import registry, review, samples
 from .catalog import catalog
 from .documents import MAX_BYTES, Blocked, Conflict, Missing, NeedsPassword, png, store
 from .export import export, final, provenance
@@ -30,6 +32,7 @@ class StyleIn(BaseModel):
     fit: Literal["none", "shrink"] = "none"
     texture: bool = True
     reuse: bool = True
+    mixed: bool = True
 
 
 Point = tuple[float, float]
@@ -40,10 +43,11 @@ class EditIn(BaseModel):
     text: str = Field(max_length=5000)
     quad: tuple[Point, Point, Point, Point] | None = None
     style: StyleIn | None = None
+    stand_in: bool = False                     # Set missing letters in the suggested full font
 
     def args(self):
         return (self.region_id, self.text, self.quad,
-                self.style.model_dump() if self.style else None)
+                self.style.model_dump() if self.style else None, self.stand_in)
 
 
 Quad = tuple[Point, Point, Point, Point]
@@ -74,25 +78,54 @@ class NewObjectIn(BaseModel):
     opacity: float = Field(1, ge=.05, le=1)
 
 
+class BatchItem(EditIn):
+    page: int = Field(ge=0)
+
+
+class BatchIn(BaseModel):
+    edits: list[BatchItem] = Field(min_length=1, max_length=500)
+    label: str | None = Field(None, max_length=80)
+
+
+class TextIn(BaseModel):
+    text: str = Field(max_length=5000)
+
+
 class ExportIn(BaseModel):
     format: Literal["png", "jpeg", "pdf"]
     page: int = Field(0, ge=0)
     quality: int = Field(95, ge=30, le=100)
     label: bool = True
+    searchable: bool = True
 
 
 def install(app):
     """Attach the routes and turn domain errors into JSON answers."""
-    codes = {NeedsPassword: 401, Missing: 404, Conflict: 409, Blocked: 403, ValueError: 422}
+    codes = {NeedsPassword: 401, Missing: 404, Conflict: 409, Blocked: 403, ValueError: 422,
+             registry.Unavailable: 503}
     for kind, code in codes.items():
         app.add_exception_handler(kind, lambda _, exc, code=code: JSONResponse(
-            {"detail": str(exc)}, status_code=code))
+            {"detail": str(exc), **getattr(exc, "extra", {})}, status_code=code))
+
+    @app.exception_handler(OSError)
+    def disk(_, exc):
+        if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+            return JSONResponse({"detail": "The disk is full. Delete old documents, then try again."},
+                                status_code=507)
+        raise exc
+
+    @app.exception_handler(MemoryError)
+    def memory(_, exc):
+        return JSONResponse({"detail": "This page needs more memory than is free. Your saved edits "
+                                       "are safe; try a smaller scan."}, status_code=503)
     app.include_router(router)
 
 
 @router.get("/health")
 def health():
-    return dict(ok=True, engines=registry.names(), fonts=len(catalog.ensure().fonts))
+    """Answers at once, whatever else is going on. See /api/ready for whether editing works."""
+    return dict(ok=True, engines=registry.names(), fonts=len(catalog.fonts or ()),
+                hosted=os.environ.get("GLYPHEDIT_HOSTED") == "1")
 
 
 @router.get("/samples")
@@ -131,10 +164,12 @@ def delete_document(doc_id: str):
 
 @router.get("/documents/{doc_id}/pages/{n}/image")
 def page_image(doc_id: str, n: int, original: bool = False, without: str | None = None,
-               label: bool = False):
+               width: int | None = Query(None, ge=32, le=2000), label: bool = False):
     """The page as edited. `without` leaves one picture out, for moving it on screen.
     `label` adds the visible note an export would add."""
     doc = store.get(doc_id)
+    if width:                                  # A small picture for the list of pages
+        return Response(doc.thumbnail(n, width), media_type="image/png")
     if label and not original:
         with doc.lock:
             return Response(png(np.asarray(final(doc, n, True))), media_type="image/png")
@@ -165,6 +200,7 @@ def _file(data, name):
 def list_objects(doc_id: str, n: int, every: bool = False):
     """Pictures and drawings on a page. `every` adds text, vector art, notes and the page."""
     doc = store.get(doc_id)
+    doc.detect(n)                              # Listing needs the text; read it without holding on
     with doc.lock:
         found = doc.objects.count(doc.objects.list(n))
         return [o.public() for o in (doc.objects.others(n) + found if every else found)]
@@ -247,8 +283,10 @@ def show_asset(doc_id: str, key: str, size: int = Query(1600, ge=16, le=6000)):
 @router.post("/documents/{doc_id}/pages/{n}/detect")
 def detect(doc_id: str, n: int, later: BackgroundTasks, force: bool = False):
     doc = store.get(doc_id)
-    regions = doc.regions(n, force)
-    if regions and regions[0]["mode"] == "image" and not doc.meta["blocked"]:
+    regions = doc.detect(n, force)
+    # On a low-memory cloud instance, defer full-page font measurement until needed.
+    if (os.environ.get("GLYPHEDIT_HOSTED") != "1" and regions
+            and regions[0]["mode"] == "image" and not doc.meta["blocked"]):
         later.add_task(doc.prepare, n)
     return dict(regions=regions, doc=doc.public())
 
@@ -260,7 +298,7 @@ def typography(doc_id: str, n: int, rid: str):
 
 @router.post("/documents/{doc_id}/pages/{n}/preview")
 def preview(doc_id: str, n: int, edit: EditIn):
-    done = store.get(doc_id).preview(n, *edit.args())
+    done = store.get(doc_id).preview(n, *edit.args()[:4])
     if done is None:
         return Response(status_code=204)
     h, w = done.pixels.shape[:2]
@@ -283,6 +321,36 @@ def restore(doc_id: str, n: int, rid: str):
     return doc.public()
 
 
+@router.post("/documents/{doc_id}/batch")
+def commit_many(doc_id: str, request: BatchIn):
+    """Several edits as one step of the history, for search and replace."""
+    doc = store.get(doc_id)
+    review.batch(doc, [e.model_dump() for e in request.edits], request.label)
+    return doc.public()
+
+
+@router.post("/documents/{doc_id}/reset")
+def reset(doc_id: str, page: int | None = Query(None, ge=0)):
+    doc = store.get(doc_id)
+    review.reset(doc, page)
+    return doc.public()
+
+
+@router.put("/documents/{doc_id}/pages/{n}/regions/{rid}/text")
+def correct(doc_id: str, n: int, rid: str, fixed: TextIn):
+    """Correct what was read. The page keeps its looks."""
+    doc = store.get(doc_id)
+    return dict(regions=review.correct(doc, n, rid, fixed.text), doc=doc.public())
+
+
+@router.put("/documents/{doc_id}/pages/{n}/regions/{rid}/note")
+def annotate(doc_id: str, n: int, rid: str, note: TextIn):
+    """Show a correction as a note beside the text. An empty text removes it."""
+    doc = store.get(doc_id)
+    review.annotate(doc, n, rid, note.text)
+    return doc.public()
+
+
 @router.post("/documents/{doc_id}/undo")
 def undo(doc_id: str):
     doc = store.get(doc_id)
@@ -301,7 +369,8 @@ def redo(doc_id: str):
 def export_document(doc_id: str, request: ExportIn):
     doc = store.get(doc_id)
     doc.page(request.page)
-    data, media, name = export(doc, request.format, request.page, request.quality, request.label)
+    data, media, name = export(doc, request.format, request.page, request.quality, request.label,
+                               request.searchable)
     return Response(data, media_type=media, headers={
         "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
 

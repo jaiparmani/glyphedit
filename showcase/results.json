@@ -1,0 +1,298 @@
+{
+ "guest": {
+  "name": "guest",
+  "width": 1380,
+  "height": 1000,
+  "close": [
+   831,
+   127
+  ],
+  "old": "Breakfast: served 7:00 to 10:30, every day",
+  "new": "Breakfast: served 6:45 to 11:15, every day",
+  "box": [
+   508,
+   302,
+   958,
+   375
+  ],
+  "likeness": 0.985,
+  "shift": 0.0,
+  "line": 45.6,
+  "untouched": 99.2,
+  "read": 99.1,
+  "fonts": [
+   "Zilla Slab Regular",
+   "Gelasio Medium",
+   "Vollkorn SemiBold",
+   "Work Sans Regular",
+   "Raleway Bold"
+  ],
+  "font": "Zilla Slab",
+  "true": "zillaslab"
+ },
+ "photocopy": {
+  "name": "photocopy",
+  "width": 840,
+  "height": 410,
+  "close": [
+   770,
+   79
+  ],
+  "old": "at the old lighthouse, where the keeper had",
+  "new": "at the old boathouse, where the keeper had",
+  "box": [
+   265,
+   109,
+   829,
+   161
+  ],
+  "likeness": 0.973,
+  "shift": 0.0,
+  "line": 28.8,
+  "untouched": 98.2,
+  "read": 100.0,
+  "fonts": [
+   "Courier Prime Regular",
+   "Zilla Slab Medium",
+   "Cousine Regular",
+   "PT Serif Bold",
+   "Merriweather SemiBold"
+  ],
+  "font": "Courier Prime",
+  "true": "courierprime"
+ },
+ "timetable": {
+  "name": "timetable",
+  "width": 1300,
+  "height": 800,
+  "close": [
+   585,
+   90
+  ],
+  "old": "14:20",
+  "new": "13:55",
+  "box": [
+   552,
+   500,
+   657,
+   553
+  ],
+  "likeness": 0.924,
+  "shift": 0.77,
+  "line": 41.0,
+  "untouched": 99.7,
+  "read": 100.0,
+  "fonts": [
+   "Barlow Condensed Medium",
+   "Oswald Regular",
+   "Fjalla One Regular",
+   "Bebas Neue Regular",
+   "Noto Sans Devanagari Condensed Medium"
+  ],
+  "font": "Barlow Condensed",
+  "true": "barlowcondensed"
+ },
+ "sign": {
+  "name": "sign",
+  "width": 1560,
+  "height": 920,
+  "close": [
+   1344,
+   391
+  ],
+  "old": "The Old Bakery",
+  "new": "The Old Library",
+  "box": [
+   162,
+   284,
+   1337,
+   506
+  ],
+  "likeness": 0.701,
+  "shift": 7.58,
+  "line": 187.1,
+  "untouched": 90.4,
+  "read": 100.0,
+  "fonts": [
+   "UnifrakturCook Bold",
+   "Vollkorn SemiBold",
+   "Tinos Bold",
+   "Libre Baskerville Bold",
+   "PT Serif Bold"
+  ],
+  "font": "UnifrakturCook",
+  "true": "unifrakturcook"
+ },
+ "jar": {
+  "name": "jar",
+  "width": 1400,
+  "height": 980,
+  "close": [
+   1018,
+   236
+  ],
+  "old": "Golden Honey",
+  "new": "Golden Syrup",
+  "box": [
+   245,
+   369,
+   1158,
+   500
+  ],
+  "likeness": 0.853,
+  "shift": 12.53,
+  "line": 117.2,
+  "untouched": 94.9,
+  "read": 100.0,
+  "fonts": [
+   "Playfair Display SC Bold",
+   "Bebas Neue Regular",
+   "Courier Prime Regular",
+   "Carlito Bold",
+   "Cousine Regular"
+  ],
+  "font": "Playfair Display SC",
+  "true": "playfairdisplaysc"
+ },
+ "shadow": {
+  "name": "shadow",
+  "width": 1380,
+  "height": 1020,
+  "close": [
+   1201,
+   348
+  ],
+  "old": "Slow Travel",
+  "new": "Slow Living",
+  "box": [
+   570,
+   164,
+   1207,
+   373
+  ],
+  "likeness": 0.863,
+  "shift": 8.18,
+  "line": 155.4,
+  "untouched": 96.0,
+  "read": 100.0,
+  "fonts": [
+   "Bodoni Moda Medium",
+   "Libre Baskerville Regular",
+   "Playfair Display Medium",
+   "Source Serif 4 Display Medium",
+   "Caladea Regular"
+  ],
+  "font": "Bodoni Moda",
+  "true": "bodonimoda"
+ },
+ "night": {
+  "name": "night",
+  "width": 1400,
+  "height": 960,
+  "close": [
+   1141,
+   310
+  ],
+  "old": "MIDNIGHT MARKET",
+  "new": "MIDNIGHT PARADE",
+  "box": [
+   218,
+   311,
+   1224,
+   486
+  ],
+  "likeness": 0.842,
+  "shift": 4.29,
+  "line": 150.1,
+  "untouched": 90.2,
+  "read": 100.0,
+  "fonts": [
+   "Anton Regular",
+   "Oswald Medium",
+   "Bebas Neue Regular",
+   "Fjalla One Regular",
+   "Courier Prime Bold"
+  ],
+  "font": "Anton",
+  "true": "anton"
+ },
+ "crumpled": {
+  "name": "crumpled",
+  "width": 1320,
+  "height": 920,
+  "close": [
+   1069,
+   160
+  ],
+  "old": "Letters from the Coast",
+  "new": "Letters from the Forest",
+  "box": [
+   854,
+   186,
+   1146,
+   273
+  ],
+  "likeness": 0.92,
+  "shift": 0.93,
+  "line": 80.5,
+  "untouched": 98.8,
+  "read": 100.0,
+  "fonts": [
+   "Zilla Slab Bold",
+   "Lora Bold",
+   "Source Sans 3 Bold",
+   "Roboto Slab SemiBold",
+   "Merriweather Black"
+  ],
+  "font": "Zilla Slab",
+  "true": "zillaslab"
+ },
+ "brochure": {
+  "name": "brochure",
+  "kind": "pdf",
+  "width": 1400,
+  "height": 1100,
+  "selectable": true,
+  "fonts": [
+   "Crimson Text Bold",
+   "Crimson Text Italic",
+   "Crimson Text Regular"
+  ],
+  "same_fonts": true,
+  "difference": 0.37,
+  "box": [
+   0,
+   0,
+   1400,
+   1100
+  ]
+ },
+ "swap": {
+  "name": "swap",
+  "kind": "picture",
+  "width": 1240,
+  "height": 1240,
+  "box": [
+   122,
+   556,
+   1129,
+   1129
+  ],
+  "untouched": 61.2,
+  "turn": -1.6
+ },
+ "remove": {
+  "name": "remove",
+  "kind": "picture",
+  "width": 1240,
+  "height": 1240,
+  "box": [
+   747,
+   297,
+   1081,
+   535
+  ],
+  "untouched": 94.4,
+  "turn": 0.0
+ }
+}

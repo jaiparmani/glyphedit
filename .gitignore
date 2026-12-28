@@ -1,6 +1,7 @@
 .venv/
 __pycache__/
 *.pdf
+!frontend/e2e/*.pdf
 .DS_Store
 .codex/
 _site/
@@ -8,3 +9,5 @@ _site/
 frontend/node_modules/
 frontend/dist/
 /models/
+frontend/test-results/
+frontend/playwright-report/

@@ -5,11 +5,13 @@ import type { RecentDoc, Sample } from '../types'
 
 export function Welcome({ choose }: { choose: () => void }) {
   const busy = useStore((s) => s.busy)
+  const hosted = useStore((s) => s.hosted)
   const [samples, setSamples] = useState<Sample[]>([])
   const [recent, setRecent] = useState<RecentDoc[]>([])
 
   useEffect(() => {
     let live = true
+    api.health().then((v) => live && store.set({ hosted: !!v.hosted }), () => undefined)
     api.samples().then((v) => live && setSamples(v), (e) => live && store.fail(e))
     api.documents().then((v) => live && setRecent(v), (e) => live && store.fail(e))
     return () => {
@@ -65,7 +67,7 @@ export function Welcome({ choose }: { choose: () => void }) {
             </ul>
           </section>
         )}
-        <p className="foot">● Files stay on this computer. <a href="classic/">Classic PDF editor</a></p>
+        <p className="foot">{hosted ? '● Private server. Files are kept there until you delete them.' : '● Files stay on this device.'} {!hosted && <a href="showcase/">See what it can do</a>} <a href="classic/">Classic PDF editor</a></p>
       </div>
     </div>
   )

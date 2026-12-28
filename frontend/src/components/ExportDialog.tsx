@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
-import { api, provenanceUrl } from '../api'
+import { api, provenanceUrl, saveFile, shareable } from '../api'
 import { address, inBrowser } from '../backend'
 import { useStore } from '../state/store'
 import type { ExportFormat } from '../types'
@@ -11,6 +11,8 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
   const [format, setFormat] = useState<ExportFormat>(doc.kind === 'pdf' ? 'pdf' : 'png')
   const [quality, setQuality] = useState(95)
   const [label, setLabel] = useState(true)
+  const [searchable, setSearchable] = useState(true)
+  const [ready, setReady] = useState<File | null>(null)
   const [working, setWorking] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -19,17 +21,31 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
     if (!dialog.open) dialog.showModal()
   }, [])
 
+  // Another choice needs another file.
+  useEffect(() => setReady(null), [format, quality, label, searchable])
+
+  /** Sharing must start from a tap, and preparing the file takes too long to count as one. */
+  async function share(file: File) {
+    try {
+      await navigator.share({ files: [file] })
+      onClose()
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError') setError('This file could not be shared. Save it instead.')
+    }
+  }
+
   async function download() {
     setWorking(true)
     setError(null)
     try {
-      const file = await api.export(doc.id, { format, page, quality, label })
-      const url = URL.createObjectURL(file.blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = file.filename
-      link.click()
-      setTimeout(() => URL.revokeObjectURL(url), 10_000)
+      const file = await api.export(doc.id, { format, page, quality, label, searchable })
+      const made = new File([file.blob], file.filename, { type: file.blob.type })
+      if (matchMedia('(pointer: coarse)').matches && shareable(made)) {
+        setReady(made)
+        setWorking(false)
+        return
+      }
+      saveFile(file.blob, file.filename)
       onClose()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -78,13 +94,27 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
           <small>A record of what changed is always embedded in the file either way.</small>
         </span>
       </label>
+      {format === 'pdf' && doc.pages.some((p) => p.mode === 'image') && (
+        <label className="check">
+          <input type="checkbox" checked={searchable} onChange={(e) => setSearchable(e.target.checked)} />
+          <span>Make scanned text searchable<small>Adds the text that was read as an invisible layer you can select and copy.</small></span>
+        </label>
+      )}
       <p><a href={provenanceUrl(doc.id)} download="provenance.json" onClick={record}>Download the provenance record</a></p>
+      {ready && <p className="hint" role="status">{ready.name} is ready.</p>}
       {error && <p className="warning" role="alert">{error}</p>}
       <div className="row-buttons end">
         <button onClick={onClose}>Close</button>
-        <button className="primary" data-testid="export-download" onClick={() => void download()} disabled={working}>
-          {working ? 'Preparing…' : 'Download'}
-        </button>
+        {ready ? (
+          <>
+            <button data-testid="export-save" onClick={() => { saveFile(ready, ready.name); onClose() }}>Download</button>
+            <button className="primary" data-testid="export-share" onClick={() => void share(ready)}>Share or save</button>
+          </>
+        ) : (
+          <button className="primary" data-testid="export-download" onClick={() => void download()} disabled={working}>
+            {working ? 'Preparing…' : 'Export'}
+          </button>
+        )}
       </div>
     </dialog>
   )

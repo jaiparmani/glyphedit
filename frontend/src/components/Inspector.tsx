@@ -6,7 +6,9 @@ import { store, useStore } from '../state/store'
 import { FontPicker, Matches } from './FontPanel'
 import { ImagesPanel } from './ImagesPanel'
 import { ModePanel, ObjectPanel } from './ObjectPanel'
+import { NotePanel, Reading } from './Reading'
 import { RegionList } from './RegionList'
+import { ReplacePanel } from './ReplacePanel'
 import { StylePanel } from './StylePanel'
 
 const LEVEL = { word: 'Word', line: 'Line', paragraph: 'Paragraph' }
@@ -19,6 +21,7 @@ function Selected({ session }: { session: Session }) {
   const adjust = useStore((s) => s.adjust)
   const perspective = useStore((s) => s.perspective)
   const busy = useStore((s) => s.busy)
+  const editing = useStore((s) => s.editing)
   const { region, style } = session
   const exact = region.mode === 'exact'
   const edit = doc.edits.find((e) => e.page === page && e.region_id === region.id)
@@ -57,6 +60,8 @@ function Selected({ session }: { session: Session }) {
         </button>
         <button data-testid="cancel" onClick={store.cancel} disabled={!!busy}>Cancel</button>
       </div>
+      {!exact && !editing && !adjust && <button className="wide" data-testid="type" onClick={store.type} disabled={!!busy}>Type in this text</button>}
+      {!exact && !edit && <Reading session={session} />}
       {edit && (
         <button className="wide" onClick={() => void store.restore(region.id)} disabled={!!busy}>Restore original</button>
       )}
@@ -89,6 +94,11 @@ function Selected({ session }: { session: Session }) {
 
 function History() {
   const doc = useStore((s) => s.doc)!
+  const page = useStore((s) => s.page)
+  const busy = useStore((s) => s.busy)
+  const changes = [...doc.edits, ...doc.objects, ...doc.notes]
+  // Text of a PDF is changed inside the file, so there the history tells.
+  const changed = changes.length > 0 || (doc.cursor > 0 && doc.pages.some((p) => p.mode === 'exact'))
   return (
     <details className="history">
       <summary>History</summary>
@@ -100,12 +110,23 @@ function History() {
           </li>
         ))}
       </ol>
+      {changed && (
+        <div className="row-buttons">
+          {doc.pages.length > 1 && changes.some((c) => c.page === page) && !(doc.pages[page].mode === 'exact') && (
+            <button data-testid="reset-page" disabled={!!busy} onClick={() => void store.reset(page)}>Reset this page</button>
+          )}
+          <button data-testid="reset-all" disabled={!!busy} onClick={() => void store.reset()}>Reset all changes</button>
+        </div>
+      )}
     </details>
   )
 }
 
 export function Inspector() {
   const session = useStore((s) => s.session)
+  const editing = useStore((s) => s.editing)
+  const blocked = useStore((s) => !!s.doc?.blocked)
+  const hosted = useStore((s) => s.hosted)
   const tab = useStore((s) => s.tab)
   const mode = useStore((s) => s.mode)
   const object = useStore((s) => s.objects.find((o) => o.id === s.selected && o.visible))
@@ -114,6 +135,10 @@ export function Inspector() {
   useEffect(() => {
     if (session) setOpen(true)
   }, [session?.region.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  // The keyboard needs the room.
+  useEffect(() => {
+    if (editing) setOpen(false)
+  }, [editing])
   const show = (next: 'edit' | 'images') => {
     setOpen(tab !== next || !open)
     store.setTab(next)
@@ -125,9 +150,10 @@ export function Inspector() {
         <button aria-pressed={tab === 'images'} data-testid="tab-images" onClick={() => show('images')}>Images</button>
       </div>
       {tab === 'images' ? <ImagesPanel />
+        : session && blocked ? <NotePanel key={session.region.id} session={session} />
         : session ? <Selected key={session.region.id} session={session} />
         : object ? <ObjectPanel key={object.id} object={object} />
-        : mode === 'select' || mode === 'text' ? <RegionList /> : <ModePanel />}
+        : mode === 'select' || mode === 'text' ? <><RegionList />{!blocked && <ReplacePanel />}</> : <ModePanel />}
       <History />
       <details>
         <summary>Keyboard shortcuts</summary>
@@ -136,7 +162,7 @@ export function Inspector() {
         </dl>
       </details>
       <footer>
-        ● Local processing. Files stay on this computer.
+        {hosted ? '● Private server. Files are kept there until you delete them.' : '● Local processing. Files stay on this device.'}
         <a href="classic/">Classic PDF editor</a>
       </footer>
     </aside>

@@ -52,9 +52,15 @@ export function InlineEditor({ session, view, hidden }: { session: Session; view
   const family = fontId ? fontFamily(fontId) : 'sans-serif'
   let size = style?.size ?? boxH * 0.72
   const lineHeight = style?.line_height || size * 1.2
-  const spacing = style?.letter_spacing ?? 0
+  let spacing = style?.letter_spacing ?? 0
   const wrap = style ? style.wrap : region.level === 'paragraph'
   const width = boxW / stretch
+  // Only the cursor is drawn here. On a line with bold words the single font is too narrow, so
+  // spread the letters until the text as printed fills its box.
+  if (style && !exact && !wrap && region.text) {
+    const spare = (boxW / stretch - measure(region.text, family, size, spacing, lineHeight).width) / region.text.length
+    if (Math.abs(spare) < size * 0.08) spacing += spare
+  }
   const measured = measure(text, family, size, spacing, lineHeight)
   if (!wrap && style?.fit === 'shrink' && measured.width > width) size *= width / measured.width
   const textWidth = wrap ? width : Math.max(width, measured.width + size)

@@ -12,6 +12,21 @@ export function chooseMode(mode: EditMode) {
   if (mode === 'add') pickPicture((file) => void store.addImage(file))
 }
 
+/** Takes the place of the other bars on phones while the keyboard is up. */
+export function TypingBar() {
+  const typing = useStore((s) => !!s.session && s.editing)
+  const busy = useStore((s) => !!s.busy)
+  if (!typing) return null
+  // Pressing a button must not close the keyboard before the button acts.
+  const stay = { onPointerDown: (e: { preventDefault(): void }) => e.preventDefault(), disabled: busy }
+  return (
+    <div className="typing" role="group" aria-label="Typing">
+      <button {...stay} data-testid="typing-cancel" onClick={store.cancel}>Cancel</button>
+      <button {...stay} data-testid="typing-done" className="primary" onClick={() => void store.commit()}>Done</button>
+    </div>
+  )
+}
+
 export function ModeBar() {
   const mode = useStore((s) => s.mode)
   const doc = useStore((s) => s.doc)!

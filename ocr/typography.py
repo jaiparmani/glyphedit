@@ -327,6 +327,28 @@ def split_words(mask, tokens):
     return out
 
 
+def ink_box(alpha, a, b, top, bottom):
+    """Edges (x0, x1, y0, y1) of the ink in a pixel box, to a fraction of a pixel.
+
+    A blurred outline crosses half coverage where the sharp one was, so the edge is
+    interpolated there. Counting whole pixels makes small type measure up to 10% too large.
+    """
+    y, x = max(0, top - 2), max(0, a - 2)
+    part = alpha[y:bottom + 2, x:b + 2]
+    out = []
+    for peaks, start in ((part.max(0), x), (part.max(1), y)):
+        level = .5 * min(1.0, float(peaks.max()))
+        on = np.flatnonzero(peaks > level)
+        if not len(on):
+            return float(a), float(b), float(top), float(bottom)
+        for i, step in ((on[0], -1), (on[-1], 1)):
+            j = i + step
+            beyond = float(peaks[j]) if 0 <= j < len(peaks) else 0.0
+            share = (float(peaks[i]) - level) / max(float(peaks[i]) - beyond, 1e-6)
+            out.append(start + i + .5 + step * share)
+    return tuple(float(v) for v in out)
+
+
 def measure(image, quad, text, sag=0.0):
     """Full measurement of one line, in its rectified space."""
     crop, raw, ink, paper, scale, pad = scan_line(image, quad, sag)
@@ -342,8 +364,9 @@ def measure(image, quad, text, sag=0.0):
             continue
         a, b = a + cols[0], a + cols[-1] + 1
         top, bottom = rows[0], rows[-1] + 1
-        line.words.append(Word(token, a / scale - pad, b / scale - pad, top / scale - pad,
-                               bottom / scale - pad, alpha[top:bottom, a:b]))
+        x0, x1, y0, y1 = ink_box(alpha, a, b, top, bottom)
+        line.words.append(Word(token, x0 / scale - pad, x1 / scale - pad, y0 / scale - pad,
+                               y1 / scale - pad, alpha[top:bottom, a:b]))
     return line
 
 
@@ -379,57 +402,66 @@ def grain(image, quad):
     return min(20.0, ink, 2.5 * paper + 1 if paper is not None else 4.0)
 
 
-def restore_spaces(line, advances):
-    """Put back spaces the recogniser dropped, using the gaps in the ink.
+# Characters that belong together in times, amounts, dates and codes: 10:30, 1,250.00, 24/7.
+TIGHT = set("0123456789.,:;/-–'’%$€£₹()+*#=")
 
-    `advances` maps characters to typical widths. Returns corrected text.
+
+def restore_spaces(line, advances):
+    """Put back spaces the recogniser dropped between words, using the gaps in the ink.
+
+    `advances` maps characters to typical widths. Returns corrected text. The recogniser is
+    usually right, so a space needs a gap as wide as the other word gaps on the line, and never
+    goes between digits: a "1" has as much white around it as a narrow space.
     """
-    letters = [c for c in line.text if not c.isspace()]
+    tokens = line.text.split()
     ink = (line.alpha > .4).any(0)
-    columns = np.flatnonzero(ink)
-    if len(letters) < 4 or not len(columns):
-        return line.text
-    jumps = np.flatnonzero(np.diff(columns) > 1)
-    gaps = np.diff(columns)[jumps] - 1
-    if len(gaps) < 1:
+    if not tokens or not ink.any() or len(line.words) != len(tokens):
         return line.text
     body = line.height * line.scale
-    floor = max(.13 * body, 2.2 * np.median(gaps) if len(gaps) > 6 else 0)
-    wide = gaps > floor
-    if wide.any():                             # Word gaps on one line are of similar size
-        wide &= gaps > .45 * np.median(gaps[wide])
-    if wide.sum() <= len(line.text.split()) - 1:
+    spans = [(int(round((w.x0 + line.pad) * line.scale)), int(round((w.x1 + line.pad) * line.scale)))
+             for w in line.words]
+    between = [b[0] - a[1] for a, b in zip(spans, spans[1:])]
+    inside = []
+    for a, b in spans:
+        columns = a + np.flatnonzero(ink[a:b])
+        jumps = np.flatnonzero(np.diff(columns) > 1)
+        inside.append([(columns[j] + 1, columns[j + 1]) for j in jumps])
+    letter = [b - a for gaps in inside for a, b in gaps]
+    floor = max(.15 * body, 2.4 * np.median(letter) if len(letter) > 4 else 0,
+                .6 * np.median(between) if between else 0)
+    out = []
+    for token, (start, end), gaps in zip(tokens, spans, inside):
+        wide = [(a, b) for a, b in gaps if b - a > floor]
+        if not wide or len(token) < 4:
+            out.append(token)
+            continue
+        # Match the ink before each gap, without the gaps, with the letters it must hold.
+        total = np.cumsum([advances.get(c, .55) for c in token])
+        solid = end - start - sum(b - a for a, b in wide)
+        cuts, lost = set(), 0
+        # Letters carry a little white on both sides, which each piece of ink lacks at its ends.
+        white = .09
+        unit = solid / max(total[-1] - white * (len(wide) + 1), .1)
+        for k, (a, b) in enumerate(wide):
+            place = (a - start - lost) / unit + white * (k + 1)
+            lost += b - a
+            j = int(np.argmin(np.abs(total[:-1] - place))) + 1
+            if abs(total[j-1] - place) > .3 or token[j-1] in TIGHT and token[j] in TIGHT:
+                continue
+            cuts.add(j)
+        at = [0, *sorted(cuts), len(token)]
+        out.append(" ".join(token[i:j] for i, j in zip(at, at[1:])))
+    fixed = " ".join(out).split()
+    if len(fixed) == len(tokens):
         return line.text
-    ends = [columns[j] + 1 for j in jumps[wide]] + [columns[-1] + 1]
-    starts = [columns[0]] + [columns[j + 1] for j in jumps[wide]]
-    seen = np.array([b - a for a, b in zip(starts, ends)], float)
-    width = np.array([advances.get(c, .55) for c in letters])
-    total = np.concatenate([[0], np.cumsum(width)])
-    unit = seen.sum() / total[-1]
-    spaced = set(np.cumsum([len(t) for t in line.text.split()])[:-1])
-    # Assign letters to segments so that predicted and seen widths agree.
-    n, m = len(letters), len(seen)
-    cost = np.full((m + 1, n + 1), np.inf)
-    back = np.zeros((m + 1, n + 1), int)
-    cost[0, 0] = 0
-    for i in range(1, m + 1):
-        for j in range(i, n - (m - i) + 1):
-            k = np.arange(i - 1, j)
-            error = ((total[j] - total[k]) * unit - seen[i-1]) / unit
-            options = cost[i-1, k] + error ** 2
-            best = int(np.argmin(options))
-            cost[i, j] = options[best] - (.5 if j in spaced else 0)
-            back[i, j] = k[best]
-    if not np.isfinite(cost[m, n]) or (cost[m, n] + .5 * len(spaced)) / m > 1.2:
-        return line.text
-    words, j = [], n
-    for i in range(m, 0, -1):
-        words.append("".join(letters[back[i, j]:j]))
-        j = back[i, j]
-    fixed = " ".join(reversed(words))
-    # Every space the recogniser did see must survive.
-    kept = set(np.cumsum([len(t) for t in fixed.split()])[:-1])
-    return fixed if spaced <= kept else line.text
+    # Every word must now be about as wide as its letters say. If not, leave the text alone.
+    mask = np.zeros(line.alpha.shape, bool)
+    mask[:, spans[0][0]:spans[-1][1]] = line.alpha[:, spans[0][0]:spans[-1][1]] > .4
+    seen = np.array([b - a for a, b in split_words(mask, fixed)], float)
+    due = np.array([sum(advances.get(c, .55) for c in t) for t in fixed]) - .08
+    ratio = seen / due
+    off = np.abs(ratio / np.median(ratio) - 1) * np.minimum(due, 2)
+    return " ".join(fixed) if (off < .5).all() else line.text
 
 
 def small_caps(line):

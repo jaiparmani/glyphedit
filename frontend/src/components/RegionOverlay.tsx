@@ -13,22 +13,22 @@ interface Props {
   selected: boolean
   outlines: boolean
   onHover: (id: string | null) => void
-  onPick: (id: string, at: Point | undefined) => void
+  onPick: (id: string, at: Point | undefined, twice: boolean) => void
 }
 
 export const RegionShape = memo(function RegionShape({ item, hovered, selected, outlines, onHover, onPick }: Props) {
   const { region, quad, edited, blocked } = item
-  const low = region.confidence < LOW
+  const low = region.confidence < LOW && !region.corrected
   let stroke = low ? '#c2620a' : '#675beb99'
   if (edited) stroke = '#0b8a5f'
   if (blocked) stroke = '#8b93a730'
   if (hovered && !blocked) stroke = '#5145d9'
   if (selected) stroke = '#5145d9'
   const visible = outlines || selected || hovered
-  const pick = (e: KonvaEventObject<Event>) => {
+  const pick = (e: KonvaEventObject<Event>, twice = false) => {
     const at = e.target.getStage()?.getRelativePointerPosition()
     if (panned()) return
-    onPick(region.id, at ? [at.x, at.y] : undefined)
+    onPick(region.id, at ? [at.x, at.y] : undefined, twice)
   }
   return (
     <Group>
@@ -43,8 +43,10 @@ export const RegionShape = memo(function RegionShape({ item, hovered, selected, 
         perfectDrawEnabled={false}
         onMouseEnter={() => onHover(region.id)}
         onMouseLeave={() => onHover(null)}
-        onClick={pick}
-        onTap={pick}
+        onClick={(e) => pick(e)}
+        onTap={(e) => pick(e)}
+        onDblClick={(e) => pick(e, true)}
+        onDblTap={(e) => pick(e, true)}
       />
       {edited && outlines && <Circle x={quad[1][0]} y={quad[1][1]} radius={4} fill="#0b8a5f" listening={false} />}
     </Group>

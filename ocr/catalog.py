@@ -18,12 +18,16 @@ logging.getLogger("fontTools").setLevel(logging.ERROR)
 ROOT = Path(__file__).resolve().parent.parent
 BUNDLED = ROOT / "fonts"
 DATA = Path(os.environ.get("GLYPHEDIT_DATA", ROOT / ".data"))
-VERSION = 4
-EM = 100                                       # Size at which glyphs are measured
+VERSION = 5
+EM = 256                                       # Size at which glyphs are measured
 CHARS = [chr(c) for c in (*range(33, 127), *range(161, 384))] + list("–—‘’“”„…•€™")
 CHAR_INDEX = {c: i for i, c in enumerate(CHARS)}
 REQUIRED = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,"
 WEIGHTS = {300: "Light", 400: "Regular", 500: "Medium", 600: "SemiBold", 700: "Bold", 900: "Black"}
+# Bundled fonts made to the measurements of common office fonts, for computers without those.
+EQUIVALENTS = {"Tinos": "Times New Roman", "Arimo": "Arial", "Cousine": "Courier New",
+               "Courier Prime": "Courier New", "Carlito": "Calibri", "Caladea": "Cambria",
+               "Gelasio": "Georgia"}
 FIELDS = 6                                     # advance, x0, x1, top, bottom, area (em units)
 
 
@@ -120,7 +124,7 @@ def inspect(job):
                     if not w or not h:
                         continue
                     ink = np.asarray(mask, np.uint8).reshape(h, w)
-                    rows, cols = np.flatnonzero(ink.max(1) > 96), np.flatnonzero(ink.max(0) > 96)
+                    rows, cols = np.flatnonzero(ink.max(1) > 127), np.flatnonzero(ink.max(0) > 127)
                     if not len(rows):
                         continue
                     table[i] = (handle.getlength(char), dx + cols[0], dx + cols[-1] + 1,
@@ -192,7 +196,8 @@ class Catalog:
             pass
         fonts, metrics = measure(files)
         cache.parent.mkdir(parents=True, exist_ok=True)
-        part = cache.with_suffix(".part.npz")
+        # Several processes may build the cache at once, so each writes its own file.
+        part = cache.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part.npz")
         np.savez(part, stamp=stamp, metrics=metrics,
                  fonts=json.dumps([f.__dict__ for f in fonts]))
         os.replace(part, cache)
@@ -202,6 +207,7 @@ class Catalog:
         self.fonts, self.metrics = fonts, metrics
         self.by_id = {f.id: f for f in fonts}
         self.row = {f.id: i for i, f in enumerate(fonts)}
+        self.italic = np.array([f.italic for f in fonts])
 
     def get(self, font_id):
         font = self.ensure().by_id.get(font_id)
@@ -224,7 +230,7 @@ class Catalog:
             out.parent.mkdir(parents=True, exist_ok=True)
             buffer = io.BytesIO()
             face.save(buffer)
-            part = out.with_suffix(f".{threading.get_ident()}.part")
+            part = out.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part")
             part.write_bytes(buffer.getvalue())
             os.replace(part, out)
         return out
