@@ -198,6 +198,13 @@ def distance(a, b):
     return row[-1]
 
 
+def script(text):
+    """"hindi", "mixed" (Hindi with English letters) or "english"."""
+    if not re.search("[\u0900-\u097f]", text):
+        return "english"
+    return "mixed" if re.search("[A-Za-z]", text) else "hindi"
+
+
 def ocr_job(job):
     root, system_fonts, split, numbers = job
     setup(root, system_fonts)
@@ -216,7 +223,7 @@ def ocr_job(job):
         left = [dict(text=unicodedata.normalize("NFC", r["text"]), quad=np.array(r["quad"]))
                 for r in lines]
         errors = chars = word_errors = words = 0
-        bad = []
+        bad, by_line = [], []
         for line in page.lines:                # Pair by position, so reading order is separate
             mid = line.quad.mean(0)
             near = min(left, key=lambda r: np.hypot(*(r["quad"].mean(0) - mid)), default=None)
@@ -226,10 +233,13 @@ def ocr_job(job):
                     2 * tall, .5 * np.hypot(*(line.quad[1] - line.quad[0]))):
                 got = near["text"]
                 left = [r for r in left if r is not near]
-            e = distance(line.text, got)
+            wanted = unicodedata.normalize("NFC", line.text)
+            e = distance(wanted, got)
             errors, chars = errors + e, chars + len(line.text)
-            word_errors += distance(line.text.split(), got.split())
+            word_errors += distance(wanted.split(), got.split())
             words += len(line.text.split())
+            by_line.append([script(line.text), len(line.text), e, len(line.text.split()),
+                            distance(wanted.split(), got.split())])
             if e:
                 bad.append([line.text, got])
         errors += sum(len(r["text"]) for r in left)
@@ -239,7 +249,7 @@ def ocr_job(job):
         pairs = [a < b for a, b in zip(known, known[1:])]
         out.append(dict(name=page.name, kind=page.kind, quality=page.quality, errors=errors,
                         chars=chars, word_errors=word_errors, words=words, seconds=took, bad=bad,
-                        extra=[r["text"] for r in left], order=[sum(pairs), len(pairs)]))
+                        extra=[r["text"] for r in left], lines=by_line, order=[sum(pairs), len(pairs)]))
     return out
 
 
@@ -290,7 +300,7 @@ def export_job(job):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument("what", choices=["type", "ocr", "export"])
-    parser.add_argument("--split", default="dev", choices=["dev", "heldout", "office"])
+    parser.add_argument("--split", default="dev", choices=["dev", "heldout", "office", "hindi-dev", "hindi-heldout"])
     parser.add_argument("--root", type=Path, default=HERE.parent)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--jobs", type=int, default=6)

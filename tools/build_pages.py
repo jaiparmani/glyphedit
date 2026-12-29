@@ -28,6 +28,7 @@ def pack_code(target):
             pack.writestr(zipfile.ZipInfo(name, STAMP), data, zipfile.ZIP_DEFLATED)
         for path in files:
             add(path.relative_to(ROOT).as_posix(), path.read_bytes())
+        add("ocr/engines/hindi.txt", (ROOT / "ocr" / "engines" / "hindi.txt").read_bytes())
         add("bridge.py", (ROOT / "pages" / "bridge.py").read_bytes())
         add("models/characters.txt", (ROOT / "models" / "characters.txt").read_bytes())
 
@@ -62,7 +63,8 @@ def face(job):
     face = TTFont(catalog.BUNDLED / font.path, recalcTimestamp=False)
     options = subset.Options(layout_features=["*"], notdef_outline=True, hinting=False)
     cutter = subset.Subsetter(options)
-    cutter.populate(unicodes=[32, 160] + [ord(c) for c in catalog.CHARS])
+    hindi = [*range(0x900, 0x980), 0x200C, 0x200D, 0x25CC, *range(0xA8E0, 0xA900)] if font.devanagari else []
+    cutter.populate(unicodes=[32, 160] + [ord(c) for c in catalog.CHARS] + hindi)
     cutter.subset(face)
     if font.axes:
         face = instantiateVariableFont(face, dict(font.axes))
@@ -75,17 +77,24 @@ def face(job):
     face.save(target / f"{font.id}.woff2")
 
 
+def target_of(kept, font):
+    """Fonts with Hindi letters are kept apart from those cut before Hindi was supported."""
+    folder = kept / "hindi" if font.devanagari else kept
+    folder.mkdir(exist_ok=True)
+    return folder
+
+
 def pack_faces(target, fonts):
     from concurrent.futures import ProcessPoolExecutor
     # Cutting 300 fonts takes two minutes, so keep them between builds.
     kept = ROOT / ".data" / "faces"
     kept.mkdir(parents=True, exist_ok=True)
     with ProcessPoolExecutor(max(1, min(6, (os.cpu_count() or 2) - 2))) as pool:
-        list(pool.map(face, [(font, kept) for font in fonts
-                            if not (kept / f"{font.id}.woff2").exists()], chunksize=8))
+        list(pool.map(face, [(font, target_of(kept, font)) for font in fonts
+                            if not (target_of(kept, font) / f"{font.id}.woff2").exists()], chunksize=8))
     target.mkdir(exist_ok=True)
     for font in fonts:
-        shutil.copy(kept / f"{font.id}.woff2", target)
+        shutil.copy(target_of(kept, font) / f"{font.id}.woff2", target)
 
 
 if __name__ == "__main__":

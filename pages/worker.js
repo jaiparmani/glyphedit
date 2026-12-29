@@ -111,10 +111,10 @@ async function loadModels() {
   ort.env.wasm.wasmPaths = ORT
   ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1
   ort.env.logLevel = 'error'
-  const names = ['det', 'ori', 'rec'], weights = [.43, .04, .53], shares = [0, 0, 0]
+  const names = ['det', 'ori', 'rec', 'hindi'], weights = [.38, .04, .48, .1], shares = [0, 0, 0, 0]
   const files = await Promise.all(names.map((name, i) => download(file(`models/${name}.onnx`), (share) => {
     shares[i] = share
-    tell('Downloading text recognition (73 MB, once)…', shares.reduce((sum, s, k) => sum + s * weights[k], 0))
+    tell('Downloading text recognition (81 MB, once)…', shares.reduce((sum, s, k) => sum + s * weights[k], 0))
   })))
   tell('Starting text recognition…')
   const open = async (providers) => {
@@ -153,7 +153,7 @@ async function readPage(engine) {
 async function runModels({ runtime, bridge }, sessions) {
   tell('Finding text…')
   const reader = bridge.reader
-  let step = reader.advance(), lines = 0
+  let step = reader.advance(), lines = 0, checking = false
   while (step) {
     const [name, shape, data] = step.toJs({ depth: 1 })
     const dims = shape.toJs ? shape.toJs() : shape
@@ -166,7 +166,9 @@ async function runModels({ runtime, bridge }, sessions) {
     const result = await sessions[name].run({ [sessions[name].inputNames[0]]: input })
     const output = result[sessions[name].outputNames[0]]
     const values = await output.getData()
-    if (name === 'rec') tell(`Reading text… ${++lines} ${lines === 1 ? 'line' : 'lines'}`)
+    if (name === 'hindi' && !checking) tell('Checking the script of each line…')
+    checking ||= name === 'hindi'
+    if (name === 'rec' && !checking) tell(`Reading text… ${++lines} ${lines === 1 ? 'line' : 'lines'}`)
     const passed = runtime.toPy(values)
     const size = runtime.toPy([...output.dims])
     step = reader.advance(passed, size)
