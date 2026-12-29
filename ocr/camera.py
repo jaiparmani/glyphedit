@@ -275,10 +275,12 @@ def find_noise(image, avoid=None):
     if len(levels) > 2:                        # One brightness that stands out is print, not noise
         padded = np.concatenate([levels[:1], levels, levels[-1:]])
         levels = np.minimum(levels, 1.3 * np.median([padded[:-2], padded[1:-1], padded[2:]], 0))
-    if levels.max() < .4:                      # Rounding to whole levels alone gives .29
+    if not levels.max() >= .4:                     # Rounding to whole levels alone gives .29
         return None
     calm = np.argsort(np.where(good, spread / np.maximum(np.interp(light, knots, levels), .05), 99))
     calm = calm[:max(4, min(400, len(calm) // 3))]
+    if np.median(spread[calm]) < .05:          # The calmest places are perfectly flat: a saved screenshot.
+        return None                            # What varies elsewhere belongs to its pictures
     unit = rest[calm] / np.maximum(spread[calm], .05)[:, None, None, None]
     power = (np.abs(np.fft.fft2(unit @ LUMA)) ** 2).mean(0)
     for u, v in ((0, 0), (0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (-1, -1), (1, -1), (-1, 1)):
@@ -317,6 +319,8 @@ def _before(noise, jpeg):
             tints.append(tint(rest) / max(have, .05))
         wanted = tint(noise.field(side, side, 1))
         colour = float(np.clip(colour * np.clip(wanted / max(np.mean(tints), .02), .6, 1.6), .3, 3))
+        if not np.any(power):                  # Compression removes all of it at this strength
+            continue
         ratio = np.sqrt(aim / np.maximum(power / power.sum(), 1e-9))
         ratio = np.fft.ifftshift(cv2.GaussianBlur(np.fft.fftshift(np.clip(ratio, .4, 2.5)).astype(
             np.float32), (0, 0), 1))
