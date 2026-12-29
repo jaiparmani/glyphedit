@@ -416,6 +416,7 @@ SCENES = dict(newspaper=newspaper, magazine=magazine, matte=matte, poster=poster
               moon=blocky, backdrop=matte, night=copied, nightnews=newspaper, neutral=neutral,
               darkshot=darkshot, terrace=terrace, phone=phone, darkpage=darkpage,
               orchard=orchard, leaflet=leaflet,
+              paleold=lambda p: newspaper(p, 4, 45, .8, (.03, .95)),
               veryfine=lambda p: newspaper(p, 2.5, 45, .8, (.22, .92)))
 
 
@@ -440,6 +441,8 @@ def pair(name, old=None, new=None):
         old = trees() if old is None else old
     if name == "leaflet":
         old = textured() if old is None else old
+    if name == "paleold":                      # The old picture was pale; the new one has deep shadows
+        old = 150 + scenes.morning(1020, 560) // 3 if old is None else old
     if name == "backdrop":
         old = scenes.dusk(1020, 560) // 2 + 30 if old is None else old
         new = portrait(1020, 560, 2, back=(222, 223, 225)) if new is None else new

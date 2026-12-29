@@ -34,7 +34,7 @@ LIMITS = dict(newspaper=(5.5, 3.5, .8, 1.3), magazine=(2, 1.5, .8, 1.3), matte=(
               copied=(5.5, 3.2, .7, 1.7), coarse=(5.5, 3.3, .7, 2), fine=(6.5, 2.6, .6, 1.3), moon=(5, 3.8, .7, 1.4),
               night=(2, 1.5, .4, 1.3), nightnews=(4.2, 2, .4, 1.3),
               veryfine=(4.5, 2, .6, 1.7), neutral=(4.2, 1.8, .7, 1.3),
-              leaflet=(1.5, 2, .7, 1.4))
+              leaflet=(1.5, 2, .7, 1.4), paleold=(2.5, 2.5, .8, 1.3))
 
 
 @pytest.mark.parametrize("name", LIMITS)

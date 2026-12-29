@@ -340,7 +340,7 @@ def _fitted(waves, tiles, c, soft, inks=None, noise=0.):
     """Strength, softness and copier contrast that turn the old picture's tones into its pixels."""
     low, high = np.percentile(np.stack(tiles), (1, 99))
     period = 1 / np.hypot(*waves[c][0])
-    fine = period < 4
+    fine = period < 4.3
     if inks and fine:                          # Blurred dots show neither bare paper nor full ink
         low, high = min(low, inks[0]), max(high, inks[1])
     n = tiles[0].shape[0]
@@ -605,7 +605,9 @@ def _reach(image, quad, sheet, white, black, dots, cam):
     ink, bare = black @ LUMA, white @ LUMA
     low, high = np.clip((np.percentile(calm[inside], (.3, 99.8)) - ink) / max(bare - ink, 1), 0, 1)
     sure = np.clip((high - low - .25) / .25, 0, 1)  # A dull picture may not use all tones
-    low = fine * (sure * low + (1 - sure) * min(low, .15))
+    # Only a sizable dark area tells how dark the screen gets. Else expect nearly the ink itself.
+    deep = np.clip(((calm[inside] - ink) / max(bare - ink, 1) < low + .06).mean() / .04 - .25, 0, 1)
+    low = fine * (sure * deep * low + (1 - sure * deep) * min(low, .05))
     high = 1 - fine * (1 - (sure * high + (1 - sure) * max(high, .92)))
     return (float(low), float(high)) if low > .02 or high < .98 else None
 
