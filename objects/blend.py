@@ -570,8 +570,10 @@ def study(image, quad, spot=None, old=True, holes=None):
     soft = spot["soft"] if spot else softness(crop)
     # A photo in a screenshot has grain of its own; the page beside it has none.
     beside = _flat(crop, np.asarray(quad, float) - (x0, y0))
-    digital = beside > .85 and cam.jpeg is None or beside > .5 and cam.noise is None
-    clean = digital or cam.noise is None and (soft is None or soft < SHARP)
+    digital = cam.jpeg is None and (beside > .85 or beside > .5 and cam.noise is None)
+    # Strong compression can flatten a scan too, but only a drawn page keeps sharp edges as well.
+    drawn = beside > .5 and (soft is None or soft < .6)
+    clean = digital or cam.noise is None and (drawn or soft is None or soft < SHARP)
     pressed = clean and not digital and cam.jpeg is not None  # Exact, but for the compression
     soft = .7 if soft is None else soft
     small = cv2.resize(image, None, fx=(k := min(1., 700 / max(image.shape[:2]))), fy=k,
