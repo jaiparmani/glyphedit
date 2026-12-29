@@ -115,6 +115,35 @@ def test_no_sliver_of_the_old_picture(pages):
     assert kept.sum() > 800 and np.abs(shown.astype(int) - shot.image)[kept].max() < 6
 
 
+def loose(image, where, period=5.8, angle=30):
+    """The share of a dot print that is not in its regular waves."""
+    x, y = np.int32(np.mean(where, 0))
+    part = image[y-240:y+240, x-240:x+240].astype(np.float32).mean(2)
+    f = np.fft.fftfreq(96)
+    fy, fx = np.meshgrid(f, f, indexing="ij")
+    size, radius, turn = 1 / period, np.hypot(fx, fy), np.arctan2(fy, fx) - np.radians(angle)
+    band = (radius > .55 * size) & (radius < 1.3 * size)
+    off = np.hypot(radius * np.cos(np.round(turn / (np.pi / 2)) * np.pi / 2 - turn) - size,
+                   radius * np.sin(np.round(turn / (np.pi / 2)) * np.pi / 2 - turn))
+    window, out = np.outer(np.hanning(96), np.hanning(96)), []
+    for i in range(0, 480, 96):
+        for j in range(0, 480, 96):
+            t = part[i:i+96, j:j+96]
+            power = np.abs(np.fft.fft2((t - t.mean()) * window)) ** 2
+            out.append(power[band & (off > 2.6 / 96)].sum() / power[band].sum())
+    return float(np.mean(out))
+
+
+def test_worn_copies_lose_dots_at_random(pages):
+    shot, ideal, new = printed.pair("recopied")
+    _, _, (_, shown), _ = swap(shot, new)
+    got, true = loose(shown, shot.where), loose(ideal.image, shot.where)
+    assert .7 * true < got < 1.4 * true, (got, true)
+    shot, ideal, new = printed.pair("copied")  # A clean copy keeps its regular dots
+    _, _, (_, shown), _ = swap(shot, new)
+    assert loose(shown, shot.where) < loose(ideal.image, shot.where) + .05
+
+
 @pytest.mark.parametrize("name", ["phone", "darkpage", "blocky", "screenshot"])
 def test_marks_by_hand_find_the_true_edge(name):
     """Not a line inside the picture, the card around it or the words below, however the mark is off."""

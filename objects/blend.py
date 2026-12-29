@@ -194,6 +194,14 @@ class Dots:
     amount: float = 1.
     soft: float = .7                           # Blur of the dots before a copier raised the contrast
     contrast: float = 0.                       # Steepness of the copier's curve, 0 for none
+    dirt: float = 0.                           # Unevenness before copying: small dots get lost, others grow
+
+    def uneven(self, h, w, seed):
+        """What dust and worn toner add before the copier's curve."""
+        size = .28 / np.hypot(*next(p for p in self.waves if p)[0])
+        rough = cv2.GaussianBlur(np.random.default_rng(seed).normal(size=(h, w)).astype(np.float32), (0, 0), size)
+        return rough * (self.dirt / max(float(rough.std()), 1e-6))
+
     def hard(self, tone, box, channel):
         """Dots for tones from 0 (ink) to 1 (paper), drawn finely and averaged down to pixels."""
         x0, y0, x1, y1 = box
@@ -237,6 +245,8 @@ class Dots:
             out[..., c] = _blur(tone[..., c], self.soft)
             if self.waves[c] is not None:
                 out[..., c] += self.amount * (_blur(self.hard(tone[..., c], box, c), self.soft) - out[..., c])
+            if self.contrast and self.dirt:
+                out[..., c] += self.uneven(*tone.shape[:2], (max(0, box[0]), max(0, box[1]), c))
             out[..., c] = self.curve(out[..., c])
         return out
 
@@ -370,7 +380,35 @@ def _fitted(waves, tiles, c, soft, inks=None, noise=0.):
                     cost += np.abs(count(show(dots.hard(tone, box, c), tone) + grain) - count(x)).mean() / len(use)
                 if best is None or cost < best[0]:
                     best = cost, dots
-    return best[1]
+    dots = best[1]
+    if dots.contrast:
+        dots.dirt = _dirt(dots, use, flats, levels, c)
+    return dots
+
+
+def _dirt(dots, use, flats, levels, c):
+    """How unevenly the copier saw the dots: the share of their print that is not in the regular waves."""
+    n = use[0][0].shape[0]
+    f = np.fft.fftfreq(n)
+    fy, fx = np.meshgrid(f, f, indexing="ij")
+    size, radius = np.hypot(*dots.waves[c][0]), np.hypot(fx, fy)
+    band = (radius > .55 * size) & (radius < 1.3 * size)
+    peak = np.zeros((n, n), bool)
+    for a, b in dots.waves[c]:
+        for k in (-1, 1):
+            peak |= np.hypot(fx - k * a, fy - k * b) < 2.6 / n
+    window = np.outer(np.hanning(n), np.hanning(n))
+
+    def loose(x):
+        power = np.abs(np.fft.fft2((x - x.mean()) * window)) ** 2
+        return power[band & ~peak].sum() / max(power[band].sum(), 1e-9)
+
+    means = np.maximum.accumulate([dots.curve(_blur(h, dots.soft))[8:-8, 8:-8].mean() for h in flats])
+    raw = [_blur(dots.hard(np.interp(m, means, levels).astype(np.float32), (0, 0, n, n), c), dots.soft) for _, m in use]
+    seen, steps = np.mean([loose(x) for x, _ in use]), (0, .04, .07, .1, .13, .17)
+    tries = [np.mean([loose(some.curve(r + some.uneven(n, n, i))) for i, r in enumerate(raw)])
+             for some in (dataclasses.replace(dots, dirt=v) for v in steps)]
+    return float(np.interp(seen, np.maximum.accumulate(tries), steps)) if seen > tries[0] + .08 else 0.
 
 
 def _peaks(power, fx, fy, radius):

@@ -315,6 +315,23 @@ def textured():
     return np.clip(np.float32([120, 128, 104]) + soft, 0, 255).astype(np.uint8)
 
 
+def recopied(picture):
+    """A photocopy of a photocopy: small dots are lost, dirt and swollen dots stay as random specks."""
+    sheet = Sheet(1000, 1000, (246, 246, 246))
+    text(sheet, 80, 110, 4, 30, 46, (20,) * 3)
+    grey = fit(picture, 760, 500) @ np.float32([.299, .587, .114]) / 255
+    sheet.base[290:790, 80:840] = (24 + 222 * screen(grey, 5.8, 30))[..., None]
+    shot = sheet.finish(1.3, 0, 5)
+    rng = np.random.default_rng(8)
+    x = cv2.cvtColor(shot.image, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255
+    dirt = cv2.GaussianBlur(rng.normal(size=x.shape).astype(np.float32), (0, 0), 1.6)
+    x = 1 / (1 + np.exp(-(x + dirt / dirt.std() * .1 - .5) * 16)) * 226 + 18
+    x = cv2.GaussianBlur(x, (0, 0), .5) + rng.normal(0, 3, x.shape)
+    shot.image = np.repeat(np.clip(x, 0, 255).astype(np.uint8)[..., None], 3, 2)
+    shot.where = box(80, 290, 760, 500)
+    return shot
+
+
 def terrace(picture):
     """A picture with evenly repeated fine windows, printed without dots and scanned a little crooked."""
     sheet = Sheet(1000, 800, (250, 248, 244))
@@ -415,7 +432,7 @@ SCENES = dict(newspaper=newspaper, magazine=magazine, matte=matte, poster=poster
               coarse=lambda p: newspaper(p, 8.4, 45), fine=lambda p: newspaper(p, 3.4, 45, .6),
               moon=blocky, backdrop=matte, night=copied, nightnews=newspaper, neutral=neutral,
               darkshot=darkshot, terrace=terrace, phone=phone, darkpage=darkpage,
-              orchard=orchard, leaflet=leaflet,
+              orchard=orchard, leaflet=leaflet, recopied=recopied,
               paleold=lambda p: newspaper(p, 4, 45, .8, (.03, .95)),
               veryfine=lambda p: newspaper(p, 2.5, 45, .8, (.22, .92)))
 
