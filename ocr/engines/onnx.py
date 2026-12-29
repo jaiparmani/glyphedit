@@ -3,6 +3,7 @@
 `steps` holds all the work around the models as a generator: it yields (model name, input) and
 receives that model's output. onnxruntime drives it here, and onnxruntime-web in the browser.
 """
+import gc
 import os
 import threading
 from pathlib import Path
@@ -215,6 +216,7 @@ class HindiReader:
 
 def give_back():
     """Return freed memory to the system. Linux otherwise keeps it, and small servers run out."""
+    gc.collect()                               # Pages caught in reference cycles, about 30 MB each
     try:
         import ctypes
         ctypes.CDLL("libc.so.6").malloc_trim(0)
