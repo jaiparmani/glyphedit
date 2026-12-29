@@ -44,13 +44,15 @@ class Press:
     rough: bool = False                        # Paper with a texture of its own, such as wood
     tones: tuple | None = None                 # Ink and paper of a page with only two colours
     ragged: float = .12                        # Roughness of their edges
+    smear: float | None = None                 # Blur after a photocopy drove ink to black, if it is one
+    wear: tuple = (0.0, 2.0)                   # Share of the ink that is missing, and size of the holes
     camera: object = field(default=None, repr=False)
 
     @property
     def exact(self):
         """True for screenshots and faxes, where letters repeat pixel by pixel."""
         clean = self.camera.noise is None and self.camera.jpeg is None and max(self.blur) < .12
-        return clean or self.tones is not None
+        return clean or self.tones is not None and self.smear is None
 
     def shape(self, alpha):
         """Blur, thicken and sharpen coverage. Halos fall below 0 and above 1."""
@@ -65,7 +67,10 @@ class Press:
                 kernel = np.exp(-.5 * (a * x * x + 2 * b * x * y + c * y * y))
                 alpha = cv2.filter2D(alpha, -1, (kernel / kernel.sum()).astype(np.float32),
                                      borderType=cv2.BORDER_CONSTANT)
-        alpha = np.clip(alpha * self.gain, 0, 1.3 if self.tones else 1)
+        if self.gain < 1 and not self.tones:   # Thinner strokes, but no paler in the middle
+            alpha = np.clip(alpha - 2 * (1 - self.gain) * (1 - alpha), 0, 1)
+        else:
+            alpha = np.clip(alpha * self.gain, 0, 1.3 if self.tones else 1)
         if self.halo:
             alpha = alpha + self.halo * (alpha - cv2.GaussianBlur(
                 alpha, (0, 0), self.reach, borderType=cv2.BORDER_CONSTANT))
@@ -74,6 +79,13 @@ class Press:
     @property
     def pad(self):
         return 3.2 * float(np.sqrt(max(self.blur[0], self.blur[2]))) + (3 * self.reach if self.halo else 0) + 2
+
+    def worn(self, alpha, seed):
+        """Take away as much ink as the neighbours have lost."""
+        share, size = self.wear
+        if not share:
+            return alpha
+        return alpha * holes(alpha.shape, share, size, seed)
 
     def vary(self, paper, axis, seed, share=1.0):
         """Variation to add to ink of one colour. `axis` is the way from ink to paper."""
@@ -100,6 +112,86 @@ class Press:
         return out
 
 
+def holes(shape, share, size, seed):
+    """What is left of ink, 0 to 1, when a share of it is missing in patches of a size."""
+    h, w = shape
+    pad = int(4 * size) + 1
+    rng = np.random.default_rng((*seed, 11))
+    field_ = cv2.GaussianBlur(rng.normal(size=(h + 2 * pad, w + 2 * pad)).astype(np.float32), (0, 0), size)
+    field_ = field_[pad:pad+h, pad:pad+w] * (2 * np.sqrt(np.pi) * size)     # Back to unit strength
+    steps = np.linspace(-4, 4, 400)
+    level = steps[np.searchsorted(np.cumsum(np.exp(-steps ** 2 / 2)) / np.exp(-steps ** 2 / 2).sum(), share)]
+    return np.clip((field_ - level) * .8 * size + .5, 0, 1).astype(np.float32)
+
+
+def wear(pairs):
+    """Share of the ink that is missing inside strokes and the size of the gaps.
+
+    `pairs` are (printed, drawn) coverage of the same words, both blurred alike. A slightly wrong
+    font or position also leaves strokes uncovered, but then as much ink lies outside the drawing.
+    Wear only takes away.
+    """
+    inner = gone = whole = extra = touched = 0
+    turns = np.zeros(2)
+    kept = []
+    for seen, drawn in pairs:
+        pad = 3
+        wide = cv2.copyMakeBorder(seen.astype(np.float32), pad, pad, pad, pad, cv2.BORDER_CONSTANT)
+        score = cv2.matchTemplate(wide, drawn.astype(np.float32), cv2.TM_CCORR)
+        _, _, _, (dx, dy) = cv2.minMaxLoc(score)
+        seen = wide[dy:dy+drawn.shape[0], dx:dx+drawn.shape[1]]
+        soft = cv2.blur(seen, (3, 3))
+        # Compare with the best nearby pixel, so that a stroke a little to the side is not a gap.
+        core = drawn > .8 * max(drawn.max(), .5)
+        side = 3 + 2 * int(.015 * drawn.shape[0])
+        near, over = (cv2.dilate(m, np.ones((side, side), np.uint8)) for m in (seen, drawn))
+        lost = core & (near < .35) & (soft < .3)
+        inner, gone = inner + core.sum(), gone + lost.sum()
+        bare = core & (seen < .45)             # The gaps with their rims
+        whole += bare.sum()
+        extra += ((soft > .6) & (over < .35)).sum()
+        touched += lost.sum() > .01 * core.sum()
+        kept.append((core, bare))
+        for axis in (0, 1):
+            a, b = (np.moveaxis(m, axis, 0) for m in (core, bare))
+            both = a[1:] & a[:-1]
+            turns += ((b[1:] ^ b[:-1])[both].sum(), both.sum())
+    if inner < 200:
+        return 0.0, 2.0
+    if extra > .35 * gone or touched < .4 * len(kept) or gone < .015 * inner:
+        return 0.0, 2.0
+    share = min(whole / inner, 3 * gone / inner, .2)
+    goal, best = turns[0] / max(turns[1], 1), None
+    for size in (1.0, 1.5, 2.2, 3.2, 4.8):
+        made = (holes((256, 256), share, size, (7,)) < .35)
+        rate = ((made[1:] ^ made[:-1]).mean() + (made[:, 1:] ^ made[:, :-1]).mean()) / 2
+        if best is None or abs(np.log((rate + 1e-3) / (goal + 1e-3))) < best[0]:
+            best = (abs(np.log((rate + 1e-3) / (goal + 1e-3))), size)
+    return float(share), best[1]
+
+
+def photocopy(crop):
+    """Whether ink and paper of a crop were driven to black and white, and whether it has specks."""
+    flat = crop.reshape(-1, 3).astype(np.float32)
+    grey = flat @ LUMA
+    ink = grey < 128
+    if ink.sum() < 100 or np.ptp(flat, axis=1).mean() > 4:
+        return False, False
+    if (grey[ink] < 30).mean() < .3 or (grey[~ink] > 249).mean() < .75:
+        return False, False
+    marks = (crop.astype(np.float32) @ LUMA < 215).astype(np.uint8)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(marks)
+    small = stats[:, 4] < .02 * np.percentile(stats[1:, 3], 95) ** 2 + 6
+    return True, bool(small[1:].sum() > .5 * (~small[1:]).sum() + 4)
+
+
+def copy(level, rough, smear, seed):
+    """Coverage as a photocopier leaves it: rough outlines, hard contrast, a little blur."""
+    noise = cv2.GaussianBlur(np.random.default_rng(seed).normal(size=level.shape).astype(np.float32), (0, 0), .8)
+    level = np.clip((level + noise / max(noise.std(), 1e-6) * rough - .5) * 3 + .5, 0, 1)
+    return cv2.GaussianBlur(level, (0, 0), smear) if smear else level
+
+
 def _frequencies(shape):
     return np.meshgrid(np.fft.fftfreq(shape[1]), np.fft.fftfreq(shape[0]))
 
@@ -108,7 +200,7 @@ def _soft(power):
     return np.fft.ifftshift(cv2.GaussianBlur(np.fft.fftshift(power).astype(np.float32), (0, 0), 1.2))
 
 
-def fit_optics(pairs, noise, spectrum):
+def fit_optics(pairs, noise, spectrum, halos=(0, .25, .5, .8, 1.2)):
     """Blur and halo that turn sharp coverage into the printed one, or None if nothing fits.
 
     `pairs` are (printed, sharp) coverage of the same words. Position does not matter, because
@@ -147,7 +239,7 @@ def fit_optics(pairs, noise, spectrum):
     def best(options):
         return min((miss(*o) * (1.1 if len(o) > 3 and o[3] else 1), o) for o in options)
     sizes = np.array([0, .25, .35, .45, .55, .65, .75, .85, 1, 1.15, 1.35, 1.6, 1.9, 2.3, 2.8, 3.4, 4.2]) ** 2
-    cost, found = best([(v, 0.0, v, h, r) for v in sizes for h in (0, .25, .5, .8, 1.2)
+    cost, found = best([(v, 0.0, v, h, r) for v in sizes for h in halos
                         for r in ((1.0, 1.5, 2.4) if h else (1.0,))])
     halo, reach = found[3:]
     # Motion blurs in one direction only.
@@ -159,6 +251,23 @@ def fit_optics(pairs, noise, spectrum):
         if other < .85 * cost:
             found = oval
     return tuple(float(v) for v in found[:3]), float(halo), float(reach)
+
+
+def overshoot(shapes):
+    """How far the paper right beside letters goes past the paper further away, in ink units."""
+    rings = [[] for _ in range(5)]
+    for alpha in shapes:
+        near = (alpha > .3).astype(np.uint8)
+        for i in range(8):
+            wider = cv2.dilate(near, np.ones((3, 3), np.uint8))
+            if i in (1, 2, 3):
+                rings[i - 1].append(alpha[(wider > 0) & (near == 0)])
+            elif i > 5:
+                rings[3].append(alpha[(wider > 0) & (near == 0)])
+            near = wider
+    near = [float(np.mean(np.concatenate(r))) for r in rings[:3] if sum(map(len, r)) > 20]
+    far = float(np.mean(np.concatenate(rings[3]))) if sum(map(len, rings[3])) > 20 else 0.0
+    return max(0.0, far - min(near)) if near else 0.0
 
 
 def variation(luma, calm):

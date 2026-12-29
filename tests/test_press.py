@@ -1,0 +1,123 @@
+"""New ink must look like the print around it: stamps, wear, screenshots, compression."""
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+
+from ocr import documents, registry, typography
+from ocr.interfaces import OcrLine
+from ocr.samples import Sample, Sheet
+
+SERIF = "ptserif/PT_Serif-Web-Regular.ttf"
+LINES = ("The harbour was quiet when", "we walked past the market and", "counted eleven small boats",
+         "waiting for the evening tide")
+
+
+@pytest.fixture
+def opened(store):
+    def make(sample):
+        class Truth:
+            name = "truth"
+
+            def read(self, image):
+                return [OcrLine(t.text, .97, np.array(t.quad)) for t in sample.truth]
+        registry.override("ocr", Truth())
+        return store.create(documents.png(sample.image), "page.png")
+    yield make
+    registry.override("ocr", None)
+
+
+def page(size=32, ink=(38, 34, 36), paper=(238, 234, 224), lines=LINES, font=SERIF):
+    sheet = Sheet(int(size * 18), int(size * 9), paper)
+    for i, line in enumerate(lines):
+        sheet.text(size * 1.5, int(size * (2 + 1.8 * i)), line, font, size, ink)
+    return sheet
+
+
+def line_of(doc, words):
+    return next(r for r in doc.regions(0) if r["level"] == "line" and words in r["text"])
+
+
+def stamped(amount="1,250.00", colour=(40, 70, 170)):
+    sheet = page(36, lines=("Invoice of the third quarter", f"Owing: {amount} pounds", "Please pay this month"))
+    y, x = np.mgrid[0:sheet.base.shape[0], 0:sheet.base.shape[1]].astype(np.float32)
+    ring = np.abs(np.hypot((x - 250) / 120, (y - 128) / 60) - 1) * 60
+    ink = np.clip(3.4 - ring, 0, 1)[..., None] * .85
+    sheet.base *= 1 - ink + ink * np.float32(colour) / 255
+    return sheet.finish(.6, 1.5)
+
+
+@pytest.mark.parametrize("colour", [(40, 70, 170), (200, 40, 50)])
+def test_a_stamp_over_an_amount_is_not_text(opened, colour):
+    before, ideal = stamped(colour=colour), stamped("3,480.00", colour)
+    doc = opened(before)
+    line = line_of(doc, "Owing")
+    doc.edit(0, line["id"], line["text"].replace("1,250.00", "3,480.00"))
+    after = doc.current(0)
+    assert np.abs(cv2.blur(after, (3, 3)).astype(float) - cv2.blur(ideal.image, (3, 3))).mean() < 1.6
+    tint = lambda m: np.abs(m[..., 0].astype(float) - m[..., 2]) > 45
+    assert .8 < tint(after).sum() / tint(ideal.image).sum() < 1.15, "The stamp stays"
+
+
+def test_coloured_words_are_still_text():
+    sheet = page(36, lines=("Total:",))
+    sheet.text(190, 72, "45.00 due", SERIF, 36, (190, 30, 40))
+    assert typography.second_ink(sheet.finish(.6, 2).image[30:92, 40:420]) is None
+
+
+def edited(opened, sample, old="market", new="station"):
+    doc = opened(sample)
+    line = line_of(doc, old)
+    before = doc.current(0)
+    doc.edit(0, line["id"], line["text"].replace(old, new))
+    return doc, before, doc.current(0)
+
+
+def lines_with(word):
+    return tuple(line.replace("market", word) for line in LINES)
+
+
+@pytest.mark.parametrize("ink,paper", [((30, 30, 32), (255, 255, 255)), ((226, 228, 232), (30, 32, 36))])
+def test_a_screenshot_gets_no_noise(opened, ink, paper):
+    clean = lambda word: page(22, ink, paper, lines_with(word), "opensans/OpenSans[wdth,wght].ttf")
+    image = lambda sheet: Sample(np.round(sheet.base).clip(0, 255).astype(np.uint8), sheet.truth)
+    _, _, after = edited(opened, image(clean("market")))
+    luma = after.astype(float) @ (.299, .587, .114)
+    ends = sorted((np.dot(ink, (.299, .587, .114)), np.dot(paper, (.299, .587, .114))))
+    assert ends[0] - 4 < luma.min() and luma.max() < ends[1] + 4, "No halo and nothing darker than the ink"
+    assert (after == paper).all(2).mean() > .985 * (image(clean("station")).image == paper).all(2).mean()
+
+
+def damaged(word, seed=9):
+    sheet = page(30, (20, 20, 22), (250, 250, 248), lines_with(word), "courierprime/CourierPrime-Regular.ttf")
+    rng = np.random.default_rng(seed)
+    soft = cv2.GaussianBlur(sheet.base[..., 0].astype(np.float32), (0, 0), .7)
+    noise = cv2.GaussianBlur(rng.normal(size=soft.shape).astype(np.float32), (0, 0), 1)
+    grey = np.clip((soft + noise / noise.std() * 46 - 128) * 2.6 + 128, 0, 255)
+    grey = np.round(cv2.GaussianBlur(grey, (0, 0), .5)).astype(np.uint8)
+    return Sample(np.repeat(grey[..., None], 3, 2), sheet.truth)
+
+
+def test_a_broken_photocopy_stays_upright_and_black(opened):
+    doc, before, after = edited(opened, damaged("market"))
+    faces = {w.face.style for r in doc._model(0, line_of(doc, "station")["id"]).rows for w in r.words} \
+        if hasattr(doc, "_model") else {"Regular"}
+    assert not any("Italic" in f or "Bold" in f for f in faces)
+    changed = (before != after).any(2)
+    rows, cols = np.flatnonzero(changed.any(1)), np.flatnonzero(changed.any(0))
+    new = after[rows[0]:rows[-1]+1, cols[0]:cols[-1]+1, 0]
+    assert np.percentile(new[new < 128], 25) < 45
+
+
+def test_only_real_wear_is_copied():
+    from ocr import press
+    from ocr.engines.fontmatch import draw_tight
+    from ocr.catalog import catalog
+    font = next(f for f in catalog.ensure().fonts if f.family == "PT Serif" and f.style == "Regular")
+    words = [np.pad(draw_tight(w, font, 44), 6).astype(np.float32) for w in ("harbour", "walked", "counted", "boats")]
+    assert press.wear([(w, w) for w in words])[0] == 0
+    assert press.wear([(np.roll(w, 3, 1) * .9, cv2.GaussianBlur(w, (0, 0), .6)) for w in words])[0] == 0
+    worn = [w * press.holes(w.shape, .12, 2.2, (i,)) for i, w in enumerate(words)]
+    assert .05 < press.wear(list(zip(worn, words)))[0] < .2

@@ -11,7 +11,7 @@ from 7:00". So the family is decided for the whole line and the face for each wo
 Losses are roughly squared errors in units of the usual measuring error, so about 1 to 4 per
 word is a good match and more than 10 is a different font.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -22,7 +22,9 @@ from ..interfaces import Match
 STRETCH_COST = 3.0                             # Loss per word of letters that are not as designed
 EASED = 4.0                                    # Extra loss when sizes had to be ignored
 SLANT = 6.0                                    # Loss of an upright face for slanted print
-SWITCH = 9.0                                   # Loss that justifies another face inside a line
+CHANGE = 9.0                                   # Loss that justifies another face inside a line
+WORN = 7.0                                     # Usual loss above which print counts as damaged
+MENDS = (.7, 1.3)                              # Smoothing for damaged print, at a line height of 26
 FAMILIES = 14                                  # Families drawn, at least
 FACES = 3                                      # Faces of each family drawn per word
 DRAWN = 10                                     # Words drawn to choose the family
@@ -85,8 +87,31 @@ class SynthesisMatcher:
         # On a photographed page that did not flatten well, sizes and positions drift along the
         # line. Allow for that and rely on the shapes of the letters.
         loose = self._read(line, table, fonts, also, 4.0)
-        return loose if loose and (not strict or loose.fits[0].loss < strict.fits[0].loss) \
+        best = loose if loose and (not strict or loose.fits[0].loss < strict.fits[0].loss) \
             else strict
+        if best and best.fits[0].loss > 1.5 * WORN:
+            return self._together(best, [self._smooth(line, s, fonts, also) for s in MENDS])
+        return best
+
+    def _smooth(self, line, sigma, fonts, also):
+        """Read broken letters again with their gaps closed and their specks faded."""
+        mended = replace(line, words=[_mend(w, line.scale, sigma * line.height / 26) for w in line.words])
+        table = _Table(mended)
+        return self._read(mended, table, fonts, also, 1.0) if table.words else None
+
+    @staticmethod
+    def _together(first, others):
+        """One reading from several of the same line: a family should fit all of them."""
+        readings = [first] + [r for r in others if r]
+        names = {f.family for r in readings for f in r.fits}
+        fits = []
+        for name in sorted(names):
+            own = [next((f for f in r.fits if f.family == name), None) for r in readings]
+            loss = np.mean([f.loss if f else r.fits[-1].loss + 3 for f, r in zip(own, readings)])
+            # Smoothing thickens strokes, so weight and size come from the page as it is.
+            source = next(f for f in own if f)
+            fits.append(replace(source, loss=float(loss), total=float(loss * first.evidence)))
+        return Reading(sorted(fits, key=lambda f: f.total), first.evidence, first.blur)
 
     def _read(self, line, table, fonts, also, ease):
         families = self._group(fonts)
@@ -111,7 +136,7 @@ class SynthesisMatcher:
         blur = min(BLURS, key=lambda b: min(shapes[k].losses(b).min(1).sum() for k in near))
         scored = []
         for k in order:
-            total, _ = _path(shapes[k].losses(blur))
+            total, _ = _path(shapes[k].losses(blur), table.weight)
             scored.append((total, k))
         scored.sort()
         out = []
@@ -119,7 +144,7 @@ class SynthesisMatcher:
             name, faces, _ = families[k]
             if len(drawn) < len(table.words) and (len(out) < 5 or name in also):
                 shapes[k].draw(range(len(table.words)))
-            _, path = _path(shapes[k].losses(blur))
+            _, path = _path(shapes[k].losses(blur), table.weight)
             fit = fits[k]
             extra = EASED if ease > 1 else 0.0
             out.append(Fit(name, total / table.weight.sum() + extra,
@@ -160,6 +185,22 @@ class SynthesisMatcher:
                       f.stretch, f.baseline, f.faces) for f in fits]
 
 
+def _mend(word, scale, sigma):
+    """A word as it looks from further away, with the box of what remains."""
+    pad = int(np.ceil(2 * sigma * scale))
+    soft = cv2.GaussianBlur(cv2.copyMakeBorder(word.alpha.astype(np.float32), pad, pad, pad, pad,
+                                               cv2.BORDER_CONSTANT), (0, 0), sigma * scale)
+    ink = soft[soft > .3]
+    if not ink.size:
+        return word
+    soft = np.minimum(soft / np.percentile(ink, 85), 1)
+    solid = soft > .5
+    rows, cols = np.flatnonzero(solid.any(1)), np.flatnonzero(solid.any(0))
+    y0, y1, x0, x1 = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
+    return replace(word, alpha=soft[y0:y1, x0:x1], x0=word.x0 + (x0 - pad) / scale, x1=word.x0 + (x1 - pad) / scale,
+                   top=word.top + (y0 - pad) / scale, bottom=word.top + (y1 - pad) / scale)
+
+
 def score(loss):
     """Similarity from 0 to 1. A correct font usually scores above 0.7."""
     return float(np.exp(-loss / 12))
@@ -179,15 +220,21 @@ def _capped(z, limit):
     return limit * (1 - np.exp(-z / limit))
 
 
-def _path(losses):
-    """Best face of each word when every change of face inside the line costs something."""
+def _path(losses, weight=None):
+    """Best face of each word when every change of face inside the line costs something.
+
+    Where no face fits well, as in a worn photocopy, a change needs that much more evidence.
+    """
+    change = CHANGE
+    if weight is not None and len(losses) > 1:
+        change *= float(np.clip(np.median(losses.min(1) / weight) / WORN, 1, 6))
     cost, back = losses[0].copy(), []
     faces = np.arange(losses.shape[1])
     for row in losses[1:]:
         j = int(np.argmin(cost))
-        stay = cost <= cost[j] + SWITCH
+        stay = cost <= cost[j] + change
         back.append(np.where(stay, faces, j))
-        cost = np.where(stay, cost, cost[j] + SWITCH) + row
+        cost = np.where(stay, cost, cost[j] + change) + row
     k = int(np.argmin(cost))
     path = [k]
     for step in reversed(back):
@@ -246,6 +293,9 @@ class _Table:
         lean = np.array([_lean(w) for w in self.words])[:, None]
         # Upright words are not set in italic, nor the other way round.
         self.slant = SLANT * np.clip(np.where(catalog.italic, -lean, lean) / .15, 0, 1)
+        if (self.weight @ lean[:, 0]) / self.weight.sum() < -.15:
+            # In an upright line only a word that clearly leans can be italic.
+            self.slant = self.slant + catalog.italic * 5 * SLANT * np.clip((.05 - lean) / .2, 0, 1)
 
     def solve(self, extent, top, bottom, freedom, across=.35):
         """Least-squares size, letter spacing and stretch for each column of the metrics."""
