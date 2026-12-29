@@ -454,7 +454,8 @@ def restore_spaces(line, advances):
             place = (a - start - lost) / unit + white * (k + 1)
             lost += b - a
             j = int(np.argmin(np.abs(total[:-1] - place))) + 1
-            if abs(total[j-1] - place) > .3 or letters[j-1] in TIGHT and letters[j] in TIGHT:
+            if abs(total[j-1] - place) > .3 or letters[j-1] in TIGHT and letters[j] in TIGHT or \
+                    letters[j] in "।॥":
                 continue
             cuts.add(j)
         at = [0, *sorted(cuts), len(letters)]
