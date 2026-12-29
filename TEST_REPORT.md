@@ -6,7 +6,7 @@ An Apple silicon Mac, busy with other work.
 
 | Suite | Result |
 |---|---|
-| Python (`tests/`, `test_editor.py`) | 398 passed |
+| Python (`tests/`, `test_editor.py`) | 400 passed |
 | Frontend units, type check, build | 54 passed, no errors |
 | Chromium, WebKit, iPhone and iPhone landscape (emulated) | Before merging `main`: 63 passed, 14 skipped, 1 WebKit test failed, which then passed three times out of three alone. After: Chromium and iPhone, 36 passed, “find and replace” ran out of time |
 | Firefox, in Linux | 18 passed, 6 skipped. Before, while benchmarks were running, one test ran out of time |
