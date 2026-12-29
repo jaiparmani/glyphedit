@@ -196,6 +196,20 @@ def test_print_dots_are_measured_exactly(name, period, angle):
         abs((np.degrees(np.arctan2(b, a)) - turn + angle + 45) % 90 - 45) < .3
 
 
+def test_a_saved_screenshot_never_turns_black(store):
+    before, _, new = printed.pair("savedshot")
+    doc = store.create(documents.png(before.image), "page.png")
+    oid = doc.objects.add(0, "region", quad=np.float32(before.where).tolist())
+    key = assets.save(doc.objects.assets, documents.png(new), "new.png")["id"]
+    with np.errstate(divide="raise", invalid="raise"):
+        doc.objects.edit(0, oid, {"asset": key})
+        page = doc.current(0)
+    x0, y0, x1, y1 = (int(v) for v in blend.bounds(np.float32(before.where)))
+    shown = page[y0+4:y1-4, x0+4:x1-4].astype(float)
+    want = printed.fit(new, 460, 340)[4:-4, 4:-4].astype(float)
+    assert np.abs(cv2.blur(shown, (9, 9)) - cv2.blur(want, (9, 9))).mean() < 4
+
+
 def test_a_photo_does_not_make_a_screenshot_look_scanned():
     shot = printed.pair("darkshot")[0]
     look = blend.study(shot.image, np.float32(shot.where))

@@ -510,9 +510,9 @@ def study(image, quad, spot=None, old=True, holes=None):
     cam = camera.study(crop)
     sheet = paper(image, spot["quad"] if spot else quad, holes)
     soft = spot["soft"] if spot else softness(crop)
-    digital = cam.noise is None and cam.jpeg is None and _flat(crop) > .5
     # A photo in a screenshot has grain of its own; the page beside it has none.
-    digital |= cam.jpeg is None and _flat(crop, np.asarray(quad, float) - (x0, y0)) > .85
+    beside = _flat(crop, np.asarray(quad, float) - (x0, y0))
+    digital = beside > .85 and cam.jpeg is None or beside > .5 and cam.noise is None
     clean = digital or cam.noise is None and (soft is None or soft < SHARP)
     soft = .7 if soft is None else soft
     small = cv2.resize(image, None, fx=(k := min(1., 700 / max(image.shape[:2]))), fy=k,

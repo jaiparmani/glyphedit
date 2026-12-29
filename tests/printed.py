@@ -233,6 +233,13 @@ def darkshot(picture):
     return shot
 
 
+def savedshot(picture):
+    """A dark web page with a grainy photo, saved as a JPEG: the page itself is perfectly flat."""
+    shot = darkshot(picture)
+    shot.image = jpeg(shot.image, 88)
+    return shot
+
+
 def terrace(picture):
     """A picture with evenly repeated fine windows, printed without dots and scanned a little crooked."""
     sheet = Sheet(1000, 800, (250, 248, 244))
@@ -332,7 +339,7 @@ SCENES = dict(newspaper=newspaper, magazine=magazine, matte=matte, poster=poster
               screenshot=screenshot, card=card, tiny=tiny, huge=huge, report=report, copied=copied,
               coarse=lambda p: newspaper(p, 8.4, 45), fine=lambda p: newspaper(p, 3.4, 45, .6),
               moon=blocky, backdrop=matte, night=copied, nightnews=newspaper, neutral=neutral,
-              darkshot=darkshot, terrace=terrace,
+              darkshot=darkshot, savedshot=savedshot, terrace=terrace,
               veryfine=lambda p: newspaper(p, 2.5, 45, .8, (.22, .92)))
 
 
