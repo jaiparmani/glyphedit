@@ -53,7 +53,7 @@ Synthetic pages in Devanagari, with English words and numbers mixed in. 60 `hind
 
 Development pages, clean and rough: 99.2% and 98.7% of characters, 96.6% and 93.4% of words, the right family first in every line.
 
-171 of 624 held-out lines are not exact. In 39 of them the only fault is a dash “–” read as “-”, in 23 only the dot under a letter (ज़ read as ज), in 3 only a space. Rough pages are few (13), so their numbers are uncertain.
+171 of 690 held-out lines are not exact. In 39 of them the only fault is a dash “–” read as “-”, in 23 only the dot under a letter (ज़ read as ज), in 3 only a space. Rough pages are few (13), so their numbers are uncertain.
 
 The server and browser settings (up to 1600 px, tiles of 640 px) read 98.71% of characters and 93.7% of words on clean held-out pages, 97.89% and 90.8% on rough ones.
 
