@@ -67,7 +67,10 @@ class Press:
                 kernel = np.exp(-.5 * (a * x * x + 2 * b * x * y + c * y * y))
                 alpha = cv2.filter2D(alpha, -1, (kernel / kernel.sum()).astype(np.float32),
                                      borderType=cv2.BORDER_CONSTANT)
-        alpha = np.clip(alpha * self.gain, 0, 1.3 if self.tones else 1)
+        if self.gain < 1 and not self.tones:   # Thinner strokes, but no paler in the middle
+            alpha = np.clip(alpha - 2 * (1 - self.gain) * (1 - alpha), 0, 1)
+        else:
+            alpha = np.clip(alpha * self.gain, 0, 1.3 if self.tones else 1)
         if self.halo:
             alpha = alpha + self.halo * (alpha - cv2.GaussianBlur(
                 alpha, (0, 0), self.reach, borderType=cv2.BORDER_CONSTANT))
@@ -118,16 +121,17 @@ def holes(shape, share, size, seed):
     field_ = field_[pad:pad+h, pad:pad+w] * (2 * np.sqrt(np.pi) * size)     # Back to unit strength
     steps = np.linspace(-4, 4, 400)
     level = steps[np.searchsorted(np.cumsum(np.exp(-steps ** 2 / 2)) / np.exp(-steps ** 2 / 2).sum(), share)]
-    return np.clip((field_ - level) * 1.6 * size + .5, 0, 1).astype(np.float32)
+    return np.clip((field_ - level) * .8 * size + .5, 0, 1).astype(np.float32)
 
 
 def wear(pairs):
     """Share of the ink that is missing inside strokes and the size of the gaps.
 
     `pairs` are (printed, drawn) coverage of the same words, both blurred alike. A slightly wrong
-    font also leaves some strokes uncovered, so only clear losses count.
+    font or position also leaves strokes uncovered, but then as much ink lies outside the drawing.
+    Wear only takes away.
     """
-    inner = gone = 0
+    inner = gone = whole = extra = touched = 0
     turns = np.zeros(2)
     kept = []
     for seen, drawn in pairs:
@@ -139,21 +143,24 @@ def wear(pairs):
         soft = cv2.blur(seen, (3, 3))
         # Compare with the best nearby pixel, so that a stroke a little to the side is not a gap.
         core = drawn > .8 * max(drawn.max(), .5)
-        near = cv2.dilate(seen, np.ones((3, 3), np.uint8))
+        side = 3 + 2 * int(.015 * drawn.shape[0])
+        near, over = (cv2.dilate(m, np.ones((side, side), np.uint8)) for m in (seen, drawn))
         lost = core & (near < .35) & (soft < .3)
         inner, gone = inner + core.sum(), gone + lost.sum()
-        kept.append((core, lost))
+        bare = core & (seen < .45)             # The gaps with their rims
+        whole += bare.sum()
+        extra += ((soft > .6) & (over < .35)).sum()
+        touched += lost.sum() > .01 * core.sum()
+        kept.append((core, bare))
         for axis in (0, 1):
-            a, b = (np.moveaxis(m, axis, 0) for m in (core, lost))
+            a, b = (np.moveaxis(m, axis, 0) for m in (core, bare))
             both = a[1:] & a[:-1]
             turns += ((b[1:] ^ b[:-1])[both].sum(), both.sum())
     if inner < 200:
         return 0.0, 2.0
-    share = gone / inner
-    # Words that fit badly everywhere point to a wrong font rather than to wear.
-    if share < .035 or share > .45:
+    if extra > .35 * gone or touched < .4 * len(kept) or gone < .015 * inner:
         return 0.0, 2.0
-    share = min(share, .2)
+    share = min(whole / inner, 3 * gone / inner, .2)
     goal, best = turns[0] / max(turns[1], 1), None
     for size in (1.0, 1.5, 2.2, 3.2, 4.8):
         made = (holes((256, 256), share, size, (7,)) < .35)
@@ -193,7 +200,7 @@ def _soft(power):
     return np.fft.ifftshift(cv2.GaussianBlur(np.fft.fftshift(power).astype(np.float32), (0, 0), 1.2))
 
 
-def fit_optics(pairs, noise, spectrum):
+def fit_optics(pairs, noise, spectrum, halos=(0, .25, .5, .8, 1.2)):
     """Blur and halo that turn sharp coverage into the printed one, or None if nothing fits.
 
     `pairs` are (printed, sharp) coverage of the same words. Position does not matter, because
@@ -232,7 +239,7 @@ def fit_optics(pairs, noise, spectrum):
     def best(options):
         return min((miss(*o) * (1.1 if len(o) > 3 and o[3] else 1), o) for o in options)
     sizes = np.array([0, .25, .35, .45, .55, .65, .75, .85, 1, 1.15, 1.35, 1.6, 1.9, 2.3, 2.8, 3.4, 4.2]) ** 2
-    cost, found = best([(v, 0.0, v, h, r) for v in sizes for h in (0, .25, .5, .8, 1.2)
+    cost, found = best([(v, 0.0, v, h, r) for v in sizes for h in halos
                         for r in ((1.0, 1.5, 2.4) if h else (1.0,))])
     halo, reach = found[3:]
     # Motion blurs in one direction only.
@@ -244,6 +251,23 @@ def fit_optics(pairs, noise, spectrum):
         if other < .85 * cost:
             found = oval
     return tuple(float(v) for v in found[:3]), float(halo), float(reach)
+
+
+def overshoot(shapes):
+    """How far the paper right beside letters goes past the paper further away, in ink units."""
+    rings = [[] for _ in range(5)]
+    for alpha in shapes:
+        near = (alpha > .3).astype(np.uint8)
+        for i in range(8):
+            wider = cv2.dilate(near, np.ones((3, 3), np.uint8))
+            if i in (1, 2, 3):
+                rings[i - 1].append(alpha[(wider > 0) & (near == 0)])
+            elif i > 5:
+                rings[3].append(alpha[(wider > 0) & (near == 0)])
+            near = wider
+    near = [float(np.mean(np.concatenate(r))) for r in rings[:3] if sum(map(len, r)) > 20]
+    far = float(np.mean(np.concatenate(rings[3]))) if sum(map(len, rings[3])) > 20 else 0.0
+    return max(0.0, far - min(near)) if near else 0.0
 
 
 def variation(luma, calm):

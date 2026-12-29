@@ -65,3 +65,59 @@ def test_coloured_words_are_still_text():
     sheet = page(36, lines=("Total:",))
     sheet.text(190, 72, "45.00 due", SERIF, 36, (190, 30, 40))
     assert typography.second_ink(sheet.finish(.6, 2).image[30:92, 40:420]) is None
+
+
+def edited(opened, sample, old="market", new="station"):
+    doc = opened(sample)
+    line = line_of(doc, old)
+    before = doc.current(0)
+    doc.edit(0, line["id"], line["text"].replace(old, new))
+    return doc, before, doc.current(0)
+
+
+def lines_with(word):
+    return tuple(line.replace("market", word) for line in LINES)
+
+
+@pytest.mark.parametrize("ink,paper", [((30, 30, 32), (255, 255, 255)), ((226, 228, 232), (30, 32, 36))])
+def test_a_screenshot_gets_no_noise(opened, ink, paper):
+    clean = lambda word: page(22, ink, paper, lines_with(word), "opensans/OpenSans[wdth,wght].ttf")
+    image = lambda sheet: Sample(np.round(sheet.base).clip(0, 255).astype(np.uint8), sheet.truth)
+    _, _, after = edited(opened, image(clean("market")))
+    luma = after.astype(float) @ (.299, .587, .114)
+    ends = sorted((np.dot(ink, (.299, .587, .114)), np.dot(paper, (.299, .587, .114))))
+    assert ends[0] - 4 < luma.min() and luma.max() < ends[1] + 4, "No halo and nothing darker than the ink"
+    assert (after == paper).all(2).mean() > .985 * (image(clean("station")).image == paper).all(2).mean()
+
+
+def damaged(word, seed=9):
+    sheet = page(30, (20, 20, 22), (250, 250, 248), lines_with(word), "courierprime/CourierPrime-Regular.ttf")
+    rng = np.random.default_rng(seed)
+    soft = cv2.GaussianBlur(sheet.base[..., 0].astype(np.float32), (0, 0), .7)
+    noise = cv2.GaussianBlur(rng.normal(size=soft.shape).astype(np.float32), (0, 0), 1)
+    grey = np.clip((soft + noise / noise.std() * 46 - 128) * 2.6 + 128, 0, 255)
+    grey = np.round(cv2.GaussianBlur(grey, (0, 0), .5)).astype(np.uint8)
+    return Sample(np.repeat(grey[..., None], 3, 2), sheet.truth)
+
+
+def test_a_broken_photocopy_stays_upright_and_black(opened):
+    doc, before, after = edited(opened, damaged("market"))
+    faces = {w.face.style for r in doc._model(0, line_of(doc, "station")["id"]).rows for w in r.words} \
+        if hasattr(doc, "_model") else {"Regular"}
+    assert not any("Italic" in f or "Bold" in f for f in faces)
+    changed = (before != after).any(2)
+    rows, cols = np.flatnonzero(changed.any(1)), np.flatnonzero(changed.any(0))
+    new = after[rows[0]:rows[-1]+1, cols[0]:cols[-1]+1, 0]
+    assert np.percentile(new[new < 128], 25) < 45
+
+
+def test_only_real_wear_is_copied():
+    from ocr import press
+    from ocr.engines.fontmatch import draw_tight
+    from ocr.catalog import catalog
+    font = next(f for f in catalog.ensure().fonts if f.family == "PT Serif" and f.style == "Regular")
+    words = [np.pad(draw_tight(w, font, 44), 6).astype(np.float32) for w in ("harbour", "walked", "counted", "boats")]
+    assert press.wear([(w, w) for w in words])[0] == 0
+    assert press.wear([(np.roll(w, 3, 1) * .9, cv2.GaussianBlur(w, (0, 0), .6)) for w in words])[0] == 0
+    worn = [w * press.holes(w.shape, .12, 2.2, (i,)) for i, w in enumerate(words)]
+    assert .05 < press.wear(list(zip(worn, words)))[0] < .2

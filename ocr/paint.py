@@ -348,6 +348,14 @@ class Glyph:
     likeness: float
     heavy: float = 0.0                         # Log of its ink relative to the matched font
     phase: tuple | None = None                 # Its place between whole pixels, on upright pages
+    seen: np.ndarray = None                    # Ink with its own light and dark spots
+    mass: float = 0.0                          # Log of that relative to the matched font
+    level: float = 0.0                         # What to add to `mass` to match the other letters
+
+    def even(self):
+        """Coverage as dark as the line's usual letter."""
+        more = np.expm1(self.level)
+        return np.clip(self.alpha + more * self.seen, 0, max(1.08, float(self.alpha.max()))) if more else self.alpha
 
 
 ENOUGH = 4                                     # Good examples of a letter to choose the best from
@@ -408,6 +416,13 @@ def harvest(image, model, neighbours):
                         known = found.get((face.id, char))
                         if known is None or glyph.likeness > known.likeness:
                             found[face.id, char] = glyph
+    for face in faces:                         # One copy of a letter may be paler than the line
+        own = [g for (f, _), g in found.items() if f == face]
+        if len(own) >= 5:
+            middle = np.median([g.mass for g in own])
+            for glyph in own:
+                off = float(np.clip(middle - glyph.mass, -.15, .15))
+                glyph.level = np.sign(off) * max(0.0, abs(off) - .02)
     return found
 
 
@@ -503,8 +518,11 @@ def _letters(image, quad, word, base, font, style, ratio, line, sag, finish, col
             continue
         heavy = float(np.log(max(own_ink.sum(), 1e-6) / max(drawn.sum(), 1e-6)))
         top = (word.top - base - pad) * ratio + y0 / SPRITE
+        axis = line.paper.astype(np.float32) - colour
+        seen = ink - own_rest[..., :3] @ axis / max(float(axis @ axis), 400)
+        mass = float(np.log(max(seen.sum(), 1e-6) / max(drawn.sum(), 1e-6)))
         yield char, Glyph(ink, own_rest, float(table[index, 1]) * size * stretch - (a - x0) / SPRITE, float(top),
-                          width, likeness, heavy, phase)
+                          width, likeness, heavy, phase, seen.astype(np.float32), mass)
 
 
 # Layout -------------------------------------------------------------------------------------
@@ -1006,7 +1024,7 @@ def paint(image, model, text, quad, style, avoid, onto=None, changes=None, holes
                     at = np.array([t.x - t.lead + x + glyph.left, level(t) + glyph.top])
                     if exact and upright and glyph.phase:
                         at = whole(at, glyph.phase)
-                    old.append((glyph.alpha, *at, glyph.rest))
+                    old.append((glyph.alpha if exact else glyph.even(), *at, glyph.rest))
         else:
             new.append(Placed(t.text, t.x - t.lead, level(t)))
 
@@ -1071,6 +1089,8 @@ def paint(image, model, text, quad, style, avoid, onto=None, changes=None, holes
             view = ink[y-y0:y-y0+alpha.shape[0], x-x0:x-x0+alpha.shape[1]]
             stronger = np.abs(alpha) > np.abs(view)
             view[stronger] = alpha[stronger]
+        if texture and not press.halo:         # Resampling rings: only a sharpened page may do that
+            ink = np.clip(ink, 0, 1 if press.exact else None)
         colour = _rgb(color)
         if not texture:
             patch = np.where(ink[..., None] > .004,
@@ -1100,6 +1120,10 @@ def paint(image, model, text, quad, style, avoid, onto=None, changes=None, holes
     if touched.any():
         other = (avoid[y0:y1, x0:x1] > 0) & ~inside & ~touched
         patch = _finish(before, patch, touched, other, press, x0, y0, new)
+    if texture and press.exact and touched.any():   # Resampled letters must not outshine a clean page
+        own = image[y0:y0+patch.shape[0], x0:x0+patch.shape[1]].reshape(-1, 3).astype(np.float32)
+        own = np.vstack([own, _rgb(style.color), press.colour])
+        patch = np.where(touched[..., None], np.clip(patch, own.min(0), own.max(0)), patch)
     patch = np.clip(np.round(patch), 0, 255).astype(np.uint8)
     return Painted(patch, x0, y0, bool(overflow), reused / total if total else 1.0)
 
@@ -1242,6 +1266,13 @@ def printing(image, model, avoid):
         found = presses.fit_optics([t[:2] for t in trials], grain, noise.spectrum if noise else None)
         if found:
             press.blur, press.halo, press.reach = found
+        if press.halo:                         # Only as much as can be seen beside the letters
+            seen_ = presses.overshoot([np.where(t[4], t[0], 0) for t in trials])
+            made_ = presses.overshoot([press.shape(t[1]) for t in trials])
+            press.halo *= float(np.clip(seen_ / max(made_, 1e-4), 0, 1))
+            if press.halo < .12:
+                found = presses.fit_optics([t[:2] for t in trials], grain, noise.spectrum if noise else None, (0,))
+                press.blur, press.halo = found[0] if found else press.blur, 0.0
     press.gain = 1.0
     if not press.camera.noise and max(press.blur) < .12 and not press.tones and not copied:
         press.halo = 0.0                       # A screenshot: nothing was lost and nothing added
@@ -1260,8 +1291,15 @@ def printing(image, model, avoid):
                 press.tones, press.ragged = (dark, light), max(rough, .1)
                 greys = lambda m: ((m > .15) & (m < .85)).sum() / max((m > .15).sum(), 1)
                 goal = greys(np.concatenate([1 - (t[2][t[4]] @ LUMA) / 255 for t in trials]))
-                press.smear = min((0, .4, .55, .7, .9), key=lambda s: abs(goal - greys(np.concatenate(
+                press.smear = min((.4, .55, .7, .9), key=lambda s: abs(goal - greys(np.concatenate(
                     [presses.copy(press.shape(t[1]), press.ragged, s, 4).ravel() for t in trials]))))
+                goal = sum(((255 - t[2] @ LUMA) / 255)[t[4]].sum() for t in trials)
+
+                def lack(gain):
+                    press.gain = gain
+                    return abs(goal - sum(presses.copy(press.shape(t[1]), press.ragged, press.smear, 4).sum()
+                                          for t in trials))
+                press.gain = min(gain * np.arange(.8, 1.31, .05), key=lack)
             return press
     drawn = [press.shape(t[1]) for t in trials]
     seen = np.concatenate([t[0][t[4]] for t in trials])
@@ -1270,13 +1308,16 @@ def printing(image, model, avoid):
     square = max(float((seen ** 2).sum()) - len(seen) * grain ** 2, 1e-3) / max(float((made ** 2).sum()), 1e-3)
     press.strength = float(np.clip(square / max(mass, .1), .9, 1.35))
     press.gain = float(np.clip(mass / press.strength, .88, 1.15))
-    press.strength = float(np.clip(mass / press.gain, .9, 1.35))
-    if press.camera.jpeg and total @ axis > 0:
+    made = sum(float(press.shape(t[1]).sum()) for t in trials)
+    press.strength = float(np.clip(seen.sum() / max(made, 1e-3), .9, 1.35))
+    thick = _stroke(model.rows[0].line) * model.rows[0].k
+    if press.camera.jpeg and total @ axis > 0 and thick < 6:    # Thick strokes show their colour
         # Halved colour bleeds out of thin strokes. All of it together still tells the ink's colour.
         tint = total * (axis @ LUMA) / max(abs(total @ LUMA), 1e-3) * np.sign(total @ LUMA)
         if abs(axis @ LUMA) > 25 and np.abs(tint - axis).max() < 70:
             press.colour = np.clip(usual - tint, 0, 255).astype(np.float32)
     if press.exact:
+        press.strength = min(press.strength, 1.0)   # Nothing on a clean page is darker than its ink
         return press
 
     def spread(crops):
@@ -1301,6 +1342,9 @@ def printing(image, model, avoid):
     if np.isnan(excess).all() or np.nanmax(goal) < .5:
         return press
     press.fine, press.coarse, press.grain = map(float, presses.split(excess, noise))
+    if noise is None and max(press.fine, press.coarse) < 2:
+        press.fine = press.coarse = 0.0        # A clean page: this is only the edges of the letters
+        return press
     first = proof()
     more = np.sqrt(np.clip(excess / np.maximum(first - flat, .05), .3, 2.5))
     press.fine *= float(np.nan_to_num(more[0], nan=1))
