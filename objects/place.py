@@ -184,6 +184,32 @@ def _line_inside(view, inner, wide):
                 (np.abs(b - np.median(a, 0)).max(1) < 2).mean() > .5)
 
 
+def _snapped(sides, quad, floor):
+    """The picture's edges near a mark drawn by hand, or None: plain page outside, the picture inside.
+
+    Lines in the picture have more picture outside, and the card around it has plain card inside.
+    """
+    found = []
+    for side in sides:
+        most = max((e["force"] for e in side), default=0)
+        costs = []
+        for e in side:
+            page, outside = max((e["tone"](-d) for d in (3, 5)), key=lambda t: t[1])
+            within = max(e["tone"](d)[1] for d in (3, 6))
+            costs.append((abs(e["at"]) / 10 + 1.5 * (1 - e["share"]) + .5 * (1 - e["force"] / most) +
+                          1.5 * np.clip(outside / floor - 1, 0, 1) + .8 * np.clip(2 - within / floor, 0, 1), page, e))
+        found.append(costs)
+    # The same page lies around all four sides
+    fits = lambda page: [min(((c + .8 * min(1, np.linalg.norm(p - page) / 15), e) for c, p, e in costs),
+                             key=lambda f: f[0], default=(9, None)) for costs in found]
+    picks = min((fits(p) for costs in found for _, p, _ in costs), key=lambda f: sum(min(c, 2.2) for c, _ in f),
+                default=[])
+    if sum(c < 2.2 for c, _ in picks) < 3:
+        return None
+    return _crossing([e["line"] if c < 2.2 else (quad[i], quad[(i + 1) % 4] - quad[i])
+                      for i, (c, e) in enumerate(picks)])
+
+
 def outline(image, quad, loose=False):
     """Measure the picture inside `quad`: dict(quad, inner, radius, oval, soft), or None.
 
@@ -195,8 +221,8 @@ def outline(image, quad, loose=False):
     short = min(w, h)
     if short < 12:
         return None
-    far = float(np.clip(short * (.08 if loose else .035), 5, 40 if loose else 12))
-    near = float(np.clip(short * (.12 if loose else .05), 6, 60 if loose else 14))
+    far = float(np.clip(short * (.08 if loose else .035), 11 if loose else 5, 40 if loose else 12))
+    near = float(np.clip(short * (.12 if loose else .05), 11 if loose else 6, 60 if loose else 14))
     pad = int(far) + 4
     x0, y0 = np.maximum(0, np.floor(q.min(0)).astype(int) - pad)
     x1, y1 = np.ceil(q.max(0)).astype(int) + pad
@@ -214,6 +240,11 @@ def outline(image, quad, loose=False):
         sides = _sides(view, q, near, far, floor, smooth)
         if sum(map(bool, sides)) >= 3:
             break
+    if loose:
+        near_by = _snapped(sides, q, floor)
+        exact = None if near_by is None else outline(image, near_by + (x0, y0) + .5)
+        if exact and np.abs(np.array(exact["quad"]) - (x0, y0) - .5 - near_by).max() < 6 + exact["depth"]:
+            return exact
     strongest = [max(side, key=lambda e: e["force"] * e["share"])["soft"] for side in sides if side]
     sharp = max(.6, float(np.median(strongest))) if strongest else 1.
     chosen, inside = [_edge(side, sharp) for side in sides], [None] * 4
