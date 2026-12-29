@@ -9,7 +9,7 @@ import numpy as np
 import pymupdf as pdf
 from PIL import Image, ImageDraw, ImageFont, PngImagePlugin
 
-from engine import LABEL
+from engine import LABEL, relayer
 from objects.pages import LABEL as IMAGE_LABEL
 
 from objects import assets
@@ -224,6 +224,45 @@ def _latin(text):
         return False
 
 
+def _rows(e):
+    """The lines of an edited text. Each takes its share of the box."""
+    rows, q = e["text"].split("\n"), np.array(e["quad"], float)
+    for i, row in enumerate(rows):
+        a, b = i / len(rows), (i + 1) / len(rows)
+        yield row, np.array([q[0] + (q[3] - q[0]) * a, q[1] + (q[2] - q[1]) * a,
+                             q[1] + (q[2] - q[1]) * b, q[0] + (q[3] - q[0]) * b])
+
+
+def _script(text):
+    """(font name, file) for invisible text. The standard font needs no file."""
+    if _latin(text):
+        return "helv", None
+    if any("\u0900" <= c <= "\u097f" for c in text):
+        return "gdev", BUNDLED / "notosansdevanagari" / "NotoSansDevanagari[wdth,wght].ttf"
+    return "gtxt", BUNDLED / "opensans" / "OpenSans[wdth,wght].ttf"
+
+
+def _reword(doc, out):
+    """Scans that already carry invisible text get the new words in it, so search and copy agree."""
+    for n in range(len(out)):
+        path = doc.folder / f"t{n}.json"
+        page = out[n]
+        if doc.page(n)["mode"] != "image" or not doc.edits(n) or not path.exists() or not any(
+                s["type"] == 3 for s in page.get_texttrace()):
+            continue
+        regions = {r["id"]: r for r in json.loads(path.read_text())}
+        place, items = _placer(doc, page, n), []
+        for e in doc.edits(n):
+            rows = [([tuple(place(p)) for p in quad], row, file.read_bytes() if (file := _script(row)[1]) else None)
+                    for row, quad in _rows(e) if row.strip()]
+            items.append(([tuple(place(p)) for p in regions[e["region_id"]]["quad"]], rows))
+        data, missed = relayer(out.tobytes(), n, items)
+        out.close()
+        out = pdf.open(stream=data, filetype="pdf")
+        _write_unseen(out[n], [(row, [pdf.Point(p) for p in quad]) for _, rows in missed for quad, row, _ in rows])
+    return out
+
+
 def _text_layer(doc, page, n):
     """Invisible text over a scan, so that it can be searched, selected and read aloud.
 
@@ -235,31 +274,27 @@ def _text_layer(doc, page, n):
     regions = {r["id"]: r for r in json.loads(path.read_text())}
     place, items = _placer(doc, page, n), []
     for e in doc.edits(n):
-        rows, q = e["text"].split("\n"), np.array(e["quad"], float)
-        for i, row in enumerate(rows):         # Each row takes its share of the box
-            a, b = i / len(rows), (i + 1) / len(rows)
-            items.append((row, np.array([q[0] + (q[3] - q[0]) * a, q[1] + (q[2] - q[1]) * a,
-                                         q[1] + (q[2] - q[1]) * b, q[0] + (q[3] - q[0]) * b])))
+        items += _rows(e)
     # An edited word hides its line and paragraph, but not the words next to it.
     edited = {e["region_id"] for e in doc.edits(n)}
     for r in regions.values():
         line = regions.get(r["parent"]) or {}
         if r["level"] == "word" and not {r["id"], r["parent"], line.get("parent")} & edited:
             items.append((r["text"], np.array(r["quad"], float)))
+    _write_unseen(page, [(text, [place(p) for p in quad]) for text, quad in items])
+
+
+def _write_unseen(page, items):
     fonts = {}
     for text, quad in items:
         if not text.strip():
             continue
-        name = "helv" if _latin(text) else "gdev" if any("\u0900" <= c <= "\u097f" for c in text) \
-            else "gtxt"
+        name, file = _script(text)
         if name not in fonts:
-            file = {"gdev": BUNDLED / "notosansdevanagari" / "NotoSansDevanagari[wdth,wght].ttf",
-                    "gtxt": BUNDLED / "opensans" / "OpenSans[wdth,wght].ttf"}.get(name)
-            fonts[name] = (file, pdf.Font("helv") if file is None else pdf.Font(fontfile=str(file)))
-        file, font = fonts[name]
-        start, end, top = place(quad[3]), place(quad[2]), place(quad[0])
+            fonts[name] = pdf.Font("helv") if file is None else pdf.Font(fontfile=str(file))
+        start, end, top = quad[3], quad[2], quad[0]
         across, tall = abs(end - start), abs(top - start)
-        natural = font.text_length(text, fontsize=tall * .8)
+        natural = fonts[name].text_length(text, fontsize=tall * .8)
         if min(across, tall, natural) < .1:
             continue
         # The baseline lies a little above the bottom of the box.
@@ -355,6 +390,8 @@ def _pdf(doc, label, record, searchable=False):
             max(842, max(info["width"], info["height"]) / 2) / max(info["width"], info["height"])
         new = out.new_page(width=info["width"] * scale, height=info["height"] * scale)
         new.insert_image(new.rect, stream=_png(doc, 0, label, record, False), keep_proportion=False)
+    if doc.meta["kind"] == "pdf":
+        out = _reword(doc, out)
     for n in range(len(out)):
         if searchable and doc.page(n)["mode"] == "image":
             _text_layer(doc, out[n], n)

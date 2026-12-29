@@ -48,7 +48,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design, the HTTP API an
 2. Drag to move, use the eight handles to resize and the round knob to rotate. Edges snap to the page and to other pictures (hold Alt to ignore). The side panel takes exact numbers in mm, pt or inches.
 3. **Replace** takes PNG, JPEG, WebP or HEIC. You can also paste a picture or drop one on the page. The new picture keeps the old position, size and rotation, and nothing is saved until you choose how it fits and press **Replace**. If the document uses the picture several times, change this one or all of them.
 4. The **Images** tab lists every picture in the document, with filters, single extraction and a ZIP of all of them. Scanned pages are searched when you open them, or all at once with **Search them**.
-5. On a scan, **Mark a missed image** lets you draw a box around something that was not found.
+5. On scans and photos, a new picture is printed like the page around it: same light, paper, inks, sharpness, print dots, grain and compression. Frames and rounded corners stay. Untick **Match the page** to use its exact pixels. Screenshots always get exact pixels.
+6. On a scan, **Mark a missed image** lets you draw a box around something that was not found.
 
 Every change is saved at once, can be undone, and can be taken back per picture with **Reset**. PDFs with a password open once you enter it; the export has no password.
 
@@ -86,9 +87,9 @@ After starting the app once, `sh build_site.sh` creates `_site/`, which any stat
 
 ## Current limits
 
-The main editor accepts files up to 100 MB, 80 megapixels and 200 pages, and works in 8 bits per channel. The classic editor accepts 20 MB per PDF, page dimensions up to 14,400 points. Pages over 2,200 points are previewed and compared at reduced resolution. Supports horizontal and vertical text, custom letter spacing, rotated pages and a subset of Identity-H fonts. Standard WinAnsi Latin fonts allow printable ASCII. For other fonts, try characters already visible in that font on the page. Fonts without an embedded program can render differently across viewers.
+The main editor accepts files up to 100 MB, 80 megapixels and 200 pages, and works in 8 bits per channel. The classic editor accepts 20 MB per PDF, page dimensions up to 14,400 points. Pages over 2,200 points are previewed and compared at reduced resolution. The exact editor keeps letter, pair and word spacing, alignment (left, right, centred, justified, table columns), underlines, strike-throughs, highlights, links and dotted leaders. In a paragraph, words that no longer fit move on to the next lines, but the paragraph never gains a line. Letters missing from the font are taken from another subset of the same font in the file. Otherwise a stand-in is offered for those letters only. Fonts without an embedded program can render differently across viewers.
 
-Nested forms, unusual encodings and complex scripts may be view-only or have limited editable regions. The exact path has no automatic font substitution or paragraph reflow. A line may consist of several selectable regions. Avoid digitally signed PDFs because rewriting invalidates signatures. This tool is unsuitable for secure redaction. Only edit files and fonts you have permission to use.
+Joining scripts (such as Arabic and Devanagari) can be shortened or rearranged only where no new letter shapes are needed. Text that would run into its neighbours, or off the page, is refused with a message that says how much to shorten it. Paragraphs do not flow across columns or pages. Signed and restricted PDFs are refused. In a scan with invisible recognised text, that text follows the edit on export. This tool is unsuitable for secure redaction. Only edit files and fonts you have permission to use.
 
 ## Tests
 
@@ -100,7 +101,7 @@ After starting the app once, run from the project directory:
 (cd frontend && npm test)
 ```
 
-`test_editor.py` covers the exact PDF engine. `tests/` covers measurement against known fonts, documents and export, real PaddleOCR, photos, picture editing (`test_objects.py`, checked with PDFium as a second renderer), the static site's recognition and in-browser API (skipped without `models/`), and visual regressions: each edit is compared with the same page typeset afresh and with a reference image in `tests/golden`. After an intended visual change, review the result and run `pytest tests/test_visual.py --update-golden`.
+`test_editor.py` covers the exact PDF engine. `tests/` covers measurement against known fonts, documents and export, real PaddleOCR, photos, picture editing (`test_objects.py`, checked with PDFium as a second renderer; `test_objects_blend.py` compares new pictures on scans with the same page printed again, and `benchmarks/pictures.py` makes sheets of that to look at), the static site's recognition and in-browser API (skipped without `models/`), and visual regressions: each edit is compared with the same page typeset afresh and with a reference image in `tests/golden`. After an intended visual change, review the result and run `pytest tests/test_visual.py --update-golden`.
 
 ## Licensing
 

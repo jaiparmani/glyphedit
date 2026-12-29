@@ -10,11 +10,12 @@ from . import typography as typo
 from .documents import Blocked, Conflict, Missing, _short, cache, now, write
 from .layout import _pad, _region
 from . import geometry as geo
+from .shaping import JOINERS
 
 
 def _clean(text, limit=5000):
     text = " ".join(unicodedata.normalize("NFC", text).split())
-    if len(text) > limit or not text.isprintable():
+    if len(text) > limit or any(not c.isprintable() for c in text if c not in JOINERS):
         raise ValueError(f"Enter up to {limit:,} printable characters.")
     return text
 

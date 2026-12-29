@@ -75,6 +75,7 @@ class Finish:
     blur: float = 0.0               # Gaussian sigma
     grain: float = 0.0              # Standard deviation of brightness inside ink
     gain: float = 1.0               # Ink spread: above 1 prints heavier
+    press: object = None            # The full look, a press.Press. Replaces blur and gain when set
 
 
 class OcrEngine(Protocol):

@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 
 from . import geometry as geo
+from .shaping import clusters, shaped
 
 
 @dataclass
@@ -282,6 +283,11 @@ def _bend(x, y, slope, base, height):
     return float(b + a * (left + right)), float(sag)
 
 
+def letters_of(token):
+    """The letters of a word as they take up room: signs of Hindi belong to their letter."""
+    return clusters(token) if shaped(token) else list(token)
+
+
 def split_words(mask, tokens):
     """Column ranges of each token, found from the widest gaps in the ink."""
     columns = np.flatnonzero(mask.any(0))
@@ -290,6 +296,7 @@ def split_words(mask, tokens):
     left, right = int(columns[0]), int(columns[-1]) + 1
     if len(tokens) == 1:
         return [(left, right)]
+    tokens = [letters_of(t) for t in tokens]
     jumps = np.flatnonzero(np.diff(columns) > 1)
     gaps = [(columns[k] + 1, columns[k + 1]) for k in jumps]
     if len(gaps) >= len(tokens) - 1:
@@ -436,7 +443,8 @@ def restore_spaces(line, advances):
             out.append(token)
             continue
         # Match the ink before each gap, without the gaps, with the letters it must hold.
-        total = np.cumsum([advances.get(c, .55) for c in token])
+        letters = letters_of(token)
+        total = np.cumsum([advances.get(c, .55) for c in letters])
         solid = end - start - sum(b - a for a, b in wide)
         cuts, lost = set(), 0
         # Letters carry a little white on both sides, which each piece of ink lacks at its ends.
@@ -446,11 +454,11 @@ def restore_spaces(line, advances):
             place = (a - start - lost) / unit + white * (k + 1)
             lost += b - a
             j = int(np.argmin(np.abs(total[:-1] - place))) + 1
-            if abs(total[j-1] - place) > .3 or token[j-1] in TIGHT and token[j] in TIGHT:
+            if abs(total[j-1] - place) > .3 or letters[j-1] in TIGHT and letters[j] in TIGHT:
                 continue
             cuts.add(j)
-        at = [0, *sorted(cuts), len(token)]
-        out.append(" ".join(token[i:j] for i, j in zip(at, at[1:])))
+        at = [0, *sorted(cuts), len(letters)]
+        out.append(" ".join("".join(letters[i:j]) for i, j in zip(at, at[1:])))
     fixed = " ".join(out).split()
     if len(fixed) == len(tokens):
         return line.text
@@ -458,7 +466,7 @@ def restore_spaces(line, advances):
     mask = np.zeros(line.alpha.shape, bool)
     mask[:, spans[0][0]:spans[-1][1]] = line.alpha[:, spans[0][0]:spans[-1][1]] > .4
     seen = np.array([b - a for a, b in split_words(mask, fixed)], float)
-    due = np.array([sum(advances.get(c, .55) for c in t) for t in fixed]) - .08
+    due = np.array([sum(advances.get(c, .55) for c in letters_of(t)) for t in fixed]) - .08
     ratio = seen / due
     off = np.abs(ratio / np.median(ratio) - 1) * np.minimum(due, 2)
     return " ".join(fixed) if (off < .5).all() else line.text
@@ -466,7 +474,7 @@ def restore_spaces(line, advances):
 
 def small_caps(line):
     """True when capitals after the first letter of each word are printed smaller."""
-    if not line.text.isupper() or sum(c.isalpha() for c in line.text) < 4:
+    if shaped(line.text) or not line.text.isupper() or sum(c.isalpha() for c in line.text) < 4:
         return False
     votes = []
     for word in line.words:

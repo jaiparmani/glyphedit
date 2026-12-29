@@ -1,0 +1,250 @@
+"""How ink sits on a page: sharpness, sharpening halos, strength and the variation inside strokes.
+
+The words already on the page are printed again and compared with what is there. Comparing whole
+words by their frequencies and totals needs no perfect alignment.
+"""
+from collections import OrderedDict
+from dataclasses import dataclass, field
+
+import cv2
+import numpy as np
+
+from . import camera
+
+LUMA = camera.LUMA
+LAGS = (1, 2, 3, 5)
+_studies = OrderedDict()
+
+
+def study(image, avoid):
+    """The camera and compression of a page, measured once per page."""
+    h, w = image.shape[:2]
+    key = (h, w, hash(image[::max(1, h // 97), ::max(1, w // 89)].tobytes()),
+           hash(avoid[::max(1, h // 61), ::max(1, w // 67)].tobytes()))
+    if key not in _studies:
+        _studies[key] = camera.study(image, avoid)
+        while len(_studies) > 4:
+            _studies.popitem(last=False)
+    return _studies[key]
+
+
+@dataclass
+class Press:
+    """What to do to clean letters. Sizes are in page pixels, variation in brightness levels."""
+    blur: tuple = (0.0, 0.0, 0.0)              # Variances along x, across, along y
+    halo: float = 0.0                          # Overshoot of a sharpening filter
+    reach: float = 1.3                         # and its radius
+    strength: float = 1.0                      # Darkness compared with the measured ink colour
+    gain: float = 1.0                          # Heavier or lighter strokes than the font
+    colour: np.ndarray = None                  # Ink before compression washed it out
+    fine: float = 0.0                          # Noise in the ink
+    coarse: float = 0.0                        # Mottling: uneven toner, dry ink
+    grain: float = 2.0                         # and its size
+    through: float = 0.0                       # Share of the paper's own texture that shows
+    rough: bool = False                        # Paper with a texture of its own, such as wood
+    tones: tuple | None = None                 # Ink and paper of a page with only two colours
+    ragged: float = .12                        # Roughness of their edges
+    camera: object = field(default=None, repr=False)
+
+    @property
+    def exact(self):
+        """True for screenshots and faxes, where letters repeat pixel by pixel."""
+        clean = self.camera.noise is None and self.camera.jpeg is None and max(self.blur) < .12
+        return clean or self.tones is not None
+
+    def shape(self, alpha):
+        """Blur, thicken and sharpen coverage. Halos fall below 0 and above 1."""
+        xx, xy, yy = self.blur
+        if max(xx, yy) > .0025:
+            if abs(xx - yy) + abs(xy) < .02 * (xx + yy):
+                alpha = cv2.GaussianBlur(alpha, (0, 0), float(np.sqrt((xx + yy) / 2)))
+            else:
+                r = int(np.ceil(3.2 * np.sqrt(max(xx, yy)))) + 1
+                y, x = np.mgrid[-r:r+1, -r:r+1]
+                a, b, c = np.linalg.inv([[xx + .02, xy], [xy, yy + .02]])[[0, 0, 1], [0, 1, 1]]
+                kernel = np.exp(-.5 * (a * x * x + 2 * b * x * y + c * y * y))
+                alpha = cv2.filter2D(alpha, -1, (kernel / kernel.sum()).astype(np.float32),
+                                     borderType=cv2.BORDER_CONSTANT)
+        alpha = np.clip(alpha * self.gain, 0, 1.3 if self.tones else 1)
+        if self.halo:
+            alpha = alpha + self.halo * (alpha - cv2.GaussianBlur(
+                alpha, (0, 0), self.reach, borderType=cv2.BORDER_CONSTANT))
+        return alpha
+
+    @property
+    def pad(self):
+        return 3.2 * float(np.sqrt(max(self.blur[0], self.blur[2]))) + (3 * self.reach if self.halo else 0) + 2
+
+    def vary(self, paper, axis, seed, share=1.0):
+        """Variation to add to ink of one colour. `axis` is the way from ink to paper."""
+        h, w = paper.shape[:2]
+        out = np.zeros((h, w, 3), np.float32)
+        rng = np.random.default_rng((*seed, 5))
+        if self.through and share == 1:
+            soft = cv2.GaussianBlur(paper, (0, 0), 6)
+            out += self.through * (paper - soft)
+        if self.fine:
+            noise = self.camera.raw if self.camera and self.camera.noise else None
+            if noise is not None:
+                field_ = noise.field(h, w, seed)
+                out += field_ * (self.fine * share / max(noise.mixed, 1e-3))
+            else:
+                field_ = cv2.GaussianBlur(rng.normal(size=(h, w)).astype(np.float32), (0, 0), .6)
+                out += (field_ / max(field_.std(), 1e-6) * self.fine * share)[..., None]
+        if self.coarse and share == 1:
+            pad = int(4 * self.grain)
+            slow = cv2.GaussianBlur(rng.normal(size=(h + 2 * pad, w + 2 * pad)).astype(np.float32),
+                                    (0, 0), self.grain)[pad:pad+h, pad:pad+w]
+            slow *= self.coarse * 2 * np.sqrt(np.pi) * self.grain    # Back to unit strength first
+            out += slow[..., None] * (axis / max(abs(float(axis @ LUMA)), 20)).astype(np.float32)
+        return out
+
+
+def _frequencies(shape):
+    return np.meshgrid(np.fft.fftfreq(shape[1]), np.fft.fftfreq(shape[0]))
+
+
+def _soft(power):
+    return np.fft.ifftshift(cv2.GaussianBlur(np.fft.fftshift(power).astype(np.float32), (0, 0), 1.2))
+
+
+def fit_optics(pairs, noise, spectrum):
+    """Blur and halo that turn sharp coverage into the printed one, or None if nothing fits.
+
+    `pairs` are (printed, sharp) coverage of the same words. Position does not matter, because
+    only the strength of each frequency is compared.
+    """
+    h = cv2.getOptimalDFTSize(max(a.shape[0] for a, _ in pairs))
+    w = cv2.getOptimalDFTSize(max(a.shape[1] for a, _ in pairs))
+    seen, drawn, area = 0, 0, 0
+    for a, b in pairs:
+        seen = seen + np.abs(np.fft.fft2(a, (h, w))) ** 2
+        drawn = drawn + np.abs(np.fft.fft2(b, (h, w))) ** 2
+        area += (a != 0).sum()
+    fx, fy = _frequencies((h, w))
+    floor = area * noise ** 2
+    if spectrum is not None:
+        shape = np.fft.ifftshift(cv2.resize(np.fft.fftshift(spectrum ** 2).astype(np.float32), (w, h)))
+        floor = floor * shape / shape.mean()
+    seen, drawn = np.sqrt(np.maximum(_soft(seen - floor), 0)), np.sqrt(_soft(drawn))
+    good = np.flatnonzero((drawn > .01 * drawn.max()) & (np.hypot(fx, fy) > .01))
+    if len(good) < 40:
+        return None
+    if len(good) > 3000:                       # The same few thousand frequencies every time
+        good = good[np.linspace(0, len(good) - 1, 3000).astype(int)]
+    fx, fy, seen, drawn = (m.ravel()[good] for m in (fx, fy, seen, drawn))
+    turn = -2 * np.pi ** 2
+    slow = np.hypot(fx, fy) < .06              # Strength is settled where blur does nothing
+    slow = slow if slow.sum() > 8 else np.ones(len(fx), bool)
+
+    def miss(xx, xy, yy, halo=0.0, reach=1.0):
+        far = fx * fx + fy * fy
+        made = drawn * np.exp(turn * (xx * fx * fx + 2 * xy * fx * fy + yy * fy * fy)) * \
+            (1 + halo * (1 - np.exp(turn * reach ** 2 * far)))
+        k = (made[slow] @ seen[slow]) / max(made[slow] @ made[slow], 1e-9)
+        return float(np.abs(made * np.clip(k, .7, 1.4) - seen).sum() / seen.sum())
+
+    def best(options):
+        return min((miss(*o) * (1.1 if len(o) > 3 and o[3] else 1), o) for o in options)
+    sizes = np.array([0, .25, .35, .45, .55, .65, .75, .85, 1, 1.15, 1.35, 1.6, 1.9, 2.3, 2.8, 3.4, 4.2]) ** 2
+    cost, found = best([(v, 0.0, v, h, r) for v in sizes for h in (0, .25, .5, .8, 1.2)
+                        for r in ((1.0, 1.5, 2.4) if h else (1.0,))])
+    halo, reach = found[3:]
+    # Motion blurs in one direction only.
+    ovals = [(m + (o - m) * c * c, (o - m) * c * s_, m + (o - m) * s_ * s_, halo, reach)
+             for m in sizes[sizes <= found[0] + .01][-7:] for o in sizes if o > 1.7 * m + .3
+             for c, s_ in ((np.cos(t), np.sin(t)) for t in np.arange(8) * np.pi / 8)]
+    if ovals:
+        other, oval = best(ovals)
+        if other < .85 * cost:
+            found = oval
+    return tuple(float(v) for v in found[:3]), float(halo), float(reach)
+
+
+def variation(luma, calm):
+    """How much brightness differs between ink pixels some steps apart along a stroke.
+
+    `calm` is smoothed coverage. Along the middle of a stroke the outline does not matter, so what
+    is left is noise and uneven ink. Returns a variance for each of LAGS, and the pixels compared.
+    """
+    ink = calm[calm > .3]
+    if len(ink) < 30:
+        return np.full(len(LAGS), np.nan), np.zeros(len(LAGS))
+    solid = calm > .78 * np.percentile(ink, 95)
+    out, many = [], []
+    for lag in LAGS:
+        steps = []
+        for m, c, s in ((luma, calm, solid), (luma.T, calm.T, solid.T)):
+            side = np.pad(c, ((0, 0), (1, 1)), "edge")
+            ridge = s & (c > side[:, :-2] - .04) & (c > side[:, 2:] - .04)
+            both = ridge[lag:] & ridge[:-lag] & (np.abs(c[lag:] - c[:-lag]) < .05)
+            steps.append((m[lag:] - m[:-lag])[both])
+        steps = np.concatenate(steps)
+        many.append(len(steps))
+        out.append(.5 * (1.4826 * float(np.median(np.abs(steps)))) ** 2 if len(steps) > 20 else np.nan)
+    return np.array(out), np.array(many, float)
+
+
+def split(excess, noise):
+    """Explain variation by noise with the page's spectrum plus blotches. Returns (fine, coarse, size)."""
+    steps = np.array(LAGS, float)
+    if noise is not None:
+        power = noise.spectrum ** 2 / (noise.spectrum ** 2).sum()
+        line = np.fft.ifft(power.sum(0)).real
+        quick = 1 - line[list(LAGS)] / line[0]
+    else:
+        quick = 1 - np.exp(-steps ** 2 / (4 * .6 ** 2))
+    known = ~np.isnan(excess)
+    if not known.any():
+        return 0.0, 0.0, 2.0
+    best = None
+    for size in (1.2, 2.0, 3.5):
+        slow = 1 - np.exp(-steps ** 2 / (4 * size ** 2))
+        for use in ((1, 1), (1, 0), (0, 1)):
+            m = np.stack([quick * use[0], slow * use[1]], 1)[known]
+            c = np.linalg.lstsq(m, excess[known], rcond=None)[0]
+            if (c < 0).any():
+                continue
+            miss = np.abs(m @ c - excess[known]).sum()
+            if best is None or miss < best[0] - 1e-6:
+                best = (miss, *np.sqrt(c), size)
+    return best[1:] if best else (0.0, 0.0, 2.0)
+
+
+def ragged(seen, alphas, size):
+    """How to turn soft coverage into the rough outlines of a two-tone page.
+
+    `seen` are the printed words as 0 and 1. Returns (blur, gain, roughness) that give as much ink
+    and as many steps along the outline.
+    """
+    def features(shapes):
+        ink = sum(s.sum() for s in shapes)
+        edge = [sum(np.abs(np.diff(s, axis=a)).sum() for s in shapes) for a in (0, 1)]
+        spots = sum(np.abs(s - cv2.medianBlur(s.astype(np.uint8), 3)).sum() for s in shapes)
+        return np.array([ink, *edge, 2 * spots + .05 * edge[0]], float)
+    goal, best = features(seen), None
+    rng = np.random.default_rng(3)
+    fields = [cv2.GaussianBlur(rng.normal(size=a.shape).astype(np.float32), (0, 0), .8) for a in alphas]
+    for blur in (.4, .7, 1.0, 1.4):
+        if blur > .45 * size:
+            break
+        soft = [cv2.GaussianBlur(a, (0, 0), blur) for a in alphas]
+        for gain in (.8, .9, 1.0, 1.1, 1.25):
+            for rough in (0, .05, .1, .15, .2, .28):
+                made = [(a * gain + f / f.std() * rough > .5).astype(np.float32) for a, f in zip(soft, fields)]
+                miss = np.abs(np.log((features(made) + 1) / (goal + 1))).sum()
+                if best is None or miss < best[0]:
+                    best = (miss, blur, gain, rough)
+    return best[1:]
+
+
+def two_tones(crop):
+    """(dark, light) if a crop holds nothing but two colours, as in a fax."""
+    flat = crop.reshape(-1, 3).astype(np.int32)
+    grey = flat.sum(1)
+    low, high = np.percentile(grey, (.5, 99.5))
+    if high - low < 200:
+        return None
+    dark, light = (np.median(flat[m], 0) for m in (grey < (low + high) / 2, grey >= (low + high) / 2))
+    near = np.minimum(np.abs(flat - dark).max(1), np.abs(flat - light).max(1)) < 7
+    return (dark.astype(np.float32), light.astype(np.float32)) if near.mean() > .985 else None

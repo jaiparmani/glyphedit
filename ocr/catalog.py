@@ -217,6 +217,11 @@ class Catalog:
         """Fonts to compare print with."""
         return self.ensure().fonts if hindi else self.ensure().usual
 
+    def hindi(self):
+        """An ordinary Devanagari font, for the usual widths and heights of letters."""
+        able = [f for f in self.ensure().fonts if f.devanagari and f.weight == 400 and not f.italic]
+        return next((f for f in able if f.family == "Noto Sans Devanagari"), able[0])
+
     def get(self, font_id):
         font = self.ensure().by_id.get(font_id)
         if not font:

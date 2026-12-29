@@ -89,12 +89,14 @@ def coverage(words, font, size, spacing=0.0, stretch=1.0, margin=2):
 
 
 def soften(alpha, finish):
+    if finish.press is not None:
+        return finish.press.shape(alpha)
     if finish.blur > .05:
         alpha = cv2.GaussianBlur(alpha, (0, 0), finish.blur)
     return np.clip(alpha * finish.gain, 0, 1)
 
 
-def warp(canvas, origin, scale, quad, shape, pad, filter=cv2.INTER_LINEAR, sag=0.0):
+def warp(canvas, origin, scale, quad, shape, pad, filter=cv2.INTER_LINEAR, sag=0.0, limits=(0, 1)):
     """Place a rectified canvas on the page. `origin` is its rectified (0, 0)."""
     h, w = canvas.shape[:2]
     corners = [[0, 0], [w, 0], [w, h], [0, h]]
@@ -112,13 +114,13 @@ def warp(canvas, origin, scale, quad, shape, pad, filter=cv2.INTER_LINEAR, sag=0
         flat = geo.project(np.linalg.inv(matrix), np.stack([xx + .5, yy + .5], -1))
         flat[:, 1] -= geo.curve(flat[:, 0], geo.size(quad)[0], sag)
         maps = (flat * scale + origin - .5).astype(np.float32).reshape(y1 - y0, x1 - x0, 2)
-        return np.clip(cv2.remap(canvas, maps, None, filter), 0, 1), x0, y0
+        return np.clip(cv2.remap(canvas, maps, None, filter), *limits), x0, y0
     to_canvas = np.array([[scale, 0, origin[0]], [0, scale, origin[1]], [0, 0, 1]], float) @ \
         np.linalg.inv(matrix) @ np.array([[1, 0, x0], [0, 1, y0], [0, 0, 1]], float)
     half = lambda s: np.array([[1, 0, s], [0, 1, s], [0, 0, 1]], float)
     out = cv2.warpPerspective(canvas, half(-.5) @ to_canvas @ half(.5), (x1 - x0, y1 - y0),
                               flags=filter | cv2.WARP_INVERSE_MAP)
-    return np.clip(out, 0, 1), x0, y0
+    return np.clip(out, *limits), x0, y0
 
 
 class PillowRenderer:
@@ -154,7 +156,8 @@ class PillowRenderer:
             np.maximum(view, alpha[:view.shape[0], :view.shape[1]], out=view)
         if k > 1:                              # Average down to one page pixel
             canvas = cv2.blur(canvas, (k, k), borderType=cv2.BORDER_CONSTANT)
-        placed = warp(canvas, (-left, -top), k, quad, shape, 3 * finish.blur + 2, sag=sag)
+        pad = finish.press.pad if finish.press is not None else 3 * finish.blur + 2
+        placed = warp(canvas, (-left, -top), k, quad, shape, pad, sag=sag)
         if placed is None:
             return None
         alpha, x, y = placed

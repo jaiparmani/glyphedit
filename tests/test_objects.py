@@ -143,7 +143,7 @@ def test_replace_changes_only_the_picture(make, name):
         if name == "hybrid" and o.id == "i0":  # The whole scan
             continue
         doc.objects.edit(0, o.id, dict(asset=put(doc, Image.new("RGB", (400, 300), RED)),
-                                       fit="stretch"))
+                                       fit="stretch", blend=name not in ("scanned", "hybrid")))
         overlapped = name == "several" and o.id != "i2"
         check(doc, 0, None if overlapped else RED, o.quad, [o.quad, *_covers(doc)])
         doc.move(-1)
@@ -409,7 +409,7 @@ def test_scan_text_and_pictures_together(make):
     """The scan stays one untouched picture; edits are placed over it."""
     doc = make("scanned")
     region = next(r for r in doc.regions(0) if r["level"] == "line" and "Coast" in r["text"])
-    doc.objects.edit(0, "r1", dict(asset=put(doc, Image.new("RGB", (400, 300), RED))))
+    doc.objects.edit(0, "r1", dict(asset=put(doc, Image.new("RGB", (400, 300), RED)), blend=False))
     doc.edit(0, region["id"], "Walking the New Coast")
     o = doc.objects.get(0, "r1")
     line = np.array(region["quad"]) + [[-9, -9], [60, -9], [60, 9], [-9, 9]]   # It gets longer
@@ -440,7 +440,7 @@ def test_image_files_take_pictures_too(store):
     raw = pdfs.data(image, "JPEG", quality=92)
     doc = store.create(raw, "scan.jpg")
     o = max(doc.objects.list(0), key=lambda o: np.ptp(np.array(o.quad)[:, 0]))
-    doc.objects.edit(0, o.id, dict(asset=put(doc, Image.new("RGB", (400, 300), RED))))
+    doc.objects.edit(0, o.id, dict(asset=put(doc, Image.new("RGB", (400, 300), RED)), blend=False))
     assert np.abs(middle(doc.current(0), o.quad) - RED).max() < 14
     keep = outside(doc.original(0).shape, *_covers(doc))
     assert np.array_equal(doc.current(0)[keep], doc.original(0)[keep])
