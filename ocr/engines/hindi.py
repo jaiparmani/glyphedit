@@ -18,6 +18,7 @@ from ..shaping import DEVANAGARI, LATIN, shaped
 from .lines import SURE, join
 
 CLEAR = .9                                     # Mean certainty of a Hindi line that can be relied on
+MIXED = .75                                    # Needed when most letters are not Devanagari
 DOUBT = .6                                     # Below this nothing is read as Hindi at all
 UNSURE = .79                                   # Shown as "Unsure" in the editor, which starts at 0.8
 WEAK = .45                                     # Detection score that is enough for a Hindi line
@@ -77,8 +78,10 @@ def pick(image, lines):
             crop = geo.rectify(image, _wide(quad))
             letters = (yield "hindi", crop)[2]
             score = _score(letters)
-            found = DEVANAGARI.search("".join(c for c, _, _ in letters))
-            if found and score > max(DOUBT, best[0] if best else 0):
+            seen = "".join(c for c, _, _ in letters)
+            mine, other = len(DEVANAGARI.findall(seen)), len(LATIN.findall(seen))
+            # English that is upside down can look like it holds a Devanagari letter.
+            if mine and score > max(DOUBT if mine > other else MIXED, best[0] if best else 0):
                 best = score, crop, letters, quad
             # The other way round is only worth a look while neither reading is sure.
             if best and best[0] >= CLEAR or line.confidence > SURE:

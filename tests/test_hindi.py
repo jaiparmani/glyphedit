@@ -48,6 +48,9 @@ def test_doubtful_hindi_is_marked_or_left_alone():
                                {"hindi": ("योजना", sure), "rec": ("", 0)})[0]
     assert read(.85).confidence <= hindi.UNSURE and shaping.shaped(read(.85).text)
     assert read(.5).text == "x"
+    upside_down = answer(hindi.pick(PAPER, [OcrLine("x", .3, QUAD)]),
+                         {"hindi": ("aejjos with sasinos aauप", .62), "rec": ("", 0)})[0]
+    assert upside_down.text == "x"
 
 
 def test_a_second_reading_never_changes_the_value_of_a_number():
