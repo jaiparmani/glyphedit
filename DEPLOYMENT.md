@@ -7,7 +7,7 @@ recent documents on disk and has no per-user isolation.
 ## Deploy
 
 Choose a container host with HTTPS and at least 1 GB of memory. With that limit, six
-pages in a row, four of them Hindi, peaked at 951 MB (Intel image, emulated on a Mac). The image uses the ONNX
+pages in a row, four of them Hindi, peaked at 949 MB (Intel image, emulated on a Mac). The image uses the ONNX
 models, which are downloaded and checked when it is built. Select this branch and let the host build its
 Dockerfile. Configure:
 

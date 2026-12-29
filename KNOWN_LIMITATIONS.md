@@ -15,7 +15,7 @@
 - Lines that bend more than once are treated as one curve.
 
 - In a Hindi line, one font family is matched for the whole line. If the English words in it were set in another family, changed English words can look slightly different.
-- On low-resolution Hindi scans, bold or regular is right for 84% of lines, and 2 of 26 test edits came out over 15% too light or too dark.
+- On low-resolution Hindi scans, bold or regular is right for 84% of lines, and 3 of 26 test edits came out over 15% too light or too dark.
 
 ## PDFs
 - Hindi in the real text of a PDF can only be shortened or rearranged where no new letter shapes are needed. The Hindi work covers scans and pictures.
