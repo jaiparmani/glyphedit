@@ -296,6 +296,25 @@ def trees():
     return np.clip(out, 0, 255).astype(np.uint8)
 
 
+def leaflet(picture):
+    """A drawn cream page saved as a middling JPEG: the page has no grain, the old picture is textured."""
+    sheet = Sheet(900, 800, (245, 236, 214))
+    text(sheet, 60, 70, 3, 26, 40, (50, 44, 40))
+    sheet.base[220:660, 60:700] = fit(picture, 640, 440)
+    text(sheet, 60, 720, 2, 26, 40, (50, 44, 40), start=3)
+    shot = sheet.finish(0, 0, 1)
+    shot.where = box(60, 220, 640, 440)
+    shot.image = jpeg(shot.image, 62)
+    return shot
+
+
+def textured():
+    """Soft coloured texture, like leaves or cloth out of focus."""
+    rng = np.random.default_rng(9)
+    soft = sum(cv2.GaussianBlur(rng.normal(size=(880, 1280, 3)), (0, 0), s) * s * k for s, k in ((2.5, 26), (9, 30)))
+    return np.clip(np.float32([120, 128, 104]) + soft, 0, 255).astype(np.uint8)
+
+
 def terrace(picture):
     """A picture with evenly repeated fine windows, printed without dots and scanned a little crooked."""
     sheet = Sheet(1000, 800, (250, 248, 244))
@@ -396,7 +415,7 @@ SCENES = dict(newspaper=newspaper, magazine=magazine, matte=matte, poster=poster
               coarse=lambda p: newspaper(p, 8.4, 45), fine=lambda p: newspaper(p, 3.4, 45, .6),
               moon=blocky, backdrop=matte, night=copied, nightnews=newspaper, neutral=neutral,
               darkshot=darkshot, terrace=terrace, phone=phone, darkpage=darkpage,
-              orchard=orchard,
+              orchard=orchard, leaflet=leaflet,
               veryfine=lambda p: newspaper(p, 2.5, 45, .8, (.22, .92)))
 
 
@@ -419,6 +438,8 @@ def pair(name, old=None, new=None):
         new = portrait(1020, 740, 2, (170, 120, 60), (150, 60, 70), (200, 202, 205)) if new is None else new
     if name == "orchard":
         old = trees() if old is None else old
+    if name == "leaflet":
+        old = textured() if old is None else old
     if name == "backdrop":
         old = scenes.dusk(1020, 560) // 2 + 30 if old is None else old
         new = portrait(1020, 560, 2, back=(222, 223, 225)) if new is None else new

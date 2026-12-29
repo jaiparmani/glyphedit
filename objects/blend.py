@@ -498,6 +498,27 @@ def _flat(image, quad=None):
     return float(same.mean()) if same.size else 0.
 
 
+def _camera(crop, pictures, sheet):
+    """Camera and compression, with the noise of the paper itself: texture in a picture is no noise."""
+    jpeg, every = camera.find_jpeg(crop), camera.find_noise(crop)
+    inside = np.zeros(crop.shape[:2], np.uint8)
+    for p in pictures:
+        cv2.fillPoly(inside, [np.round(p).astype(np.int32)], 1)
+    inside = cv2.dilate(inside, np.ones((13, 13), np.uint8))
+    # Noise can not be seen on paper that is burnt out, or when hardly any paper is left.
+    if not sheet.known or sheet.level.max() > 247 or (inside == 0).sum() < 40 * camera.TILE ** 2:
+        return camera.Camera(every, jpeg)
+    own = camera.find_noise(crop, inside)
+    if own is None or every is None:
+        return camera.Camera(own, jpeg)
+    knots = np.unique(np.concatenate([own.level, every.level]))
+    most = 1.25 * float(np.interp(sheet.level @ LUMA, own.level, own.strength))
+    seen = np.interp(knots, every.level, every.strength)
+    beside = (knots >= own.level[0]) & (knots <= own.level[-1])
+    seen = np.where(beside, np.interp(knots, own.level, own.strength), np.minimum(seen, most))
+    return camera.Camera(dataclasses.replace(own, level=knots, strength=np.maximum(seen, .3)), jpeg)
+
+
 def study(image, quad, spot=None, old=True, holes=None):
     """Measure the page around a picture. `spot` is what `place.outline` found; `old` tells
     whether a printed picture is there now."""
@@ -506,13 +527,14 @@ def study(image, quad, spot=None, old=True, holes=None):
     if max(x1 - x0, y1 - y0) > 2200:           # Enough to know the grain; keep one corner of the picture
         x1, y1 = min(x1, x0 + 2200), min(y1, y0 + 2200)
     crop = image[y0:y1, x0:x1]
-    cam = camera.study(crop)
     sheet = paper(image, spot["quad"] if spot else quad, holes)
+    cam = _camera(crop, [np.asarray(p, float) - (x0, y0) for p in ([quad] if old else holes or [])], sheet)
     soft = spot["soft"] if spot else softness(crop)
     digital = cam.noise is None and cam.jpeg is None and _flat(crop) > .5
     # A photo in a screenshot has grain of its own; the page beside it has none.
     digital |= cam.jpeg is None and _flat(crop, np.asarray(quad, float) - (x0, y0)) > .85
     clean = digital or cam.noise is None and (soft is None or soft < SHARP)
+    pressed = clean and not digital and cam.jpeg is not None  # Exact, but for the compression
     soft = .7 if soft is None else soft
     small = cv2.resize(image, None, fx=(k := min(1., 700 / max(image.shape[:2]))), fy=k,
                        interpolation=cv2.INTER_AREA).astype(np.float32)
@@ -520,17 +542,19 @@ def study(image, quad, spot=None, old=True, holes=None):
     white, black, grey, cast = _inks(image, crop, box[:2], small, q, sheet, old, cam)
     if clean:
         white, black, grey, cast = np.full(3, 255.), np.zeros(3), 0., 1.
-    if neutral and not clean:
+    if pressed:
+        clean, soft = False, .15
+    elif neutral and not clean:
         grey, white, black = 1., np.full(3, white @ LUMA), np.full(3, black @ LUMA)
     dots = find_dots(image, q, float(soft), (black, white),
-                     float(cam.noise.strength.mean()) if cam.noise is not None else 0.) if old and not clean else None
+                     float(cam.noise.strength.mean()) if cam.noise is not None else 0.) if old and not clean and not pressed else None
     if dots:                                   # The dots themselves show the ink
         x0, y0, x1, y1 = _grow(bounds(q), -4, image.shape)
         seen = image[y0:y1:2, x0:x1:2].reshape(-1, 3).astype(np.float32)
         ink = np.percentile(seen, 2, axis=0) + (cam.noise.strength.mean() if cam.noise else 0)
         if ink @ LUMA < black @ LUMA:
             black = np.full(3, ink @ LUMA) if neutral else ink
-    reach = _reach(image, q, sheet, white, black, dots, cam) if old and not clean and grey > .5 else None
+    reach = _reach(image, q, sheet, white, black, dots, cam) if old and not clean and not pressed and grey > .5 else None
     return Look(clean, sheet, np.float32(white), np.float32(black), grey, neutral, float(soft), cam,
                 (box[0], box[1]), dots, reach, cast)
 
