@@ -657,17 +657,25 @@ def _bearings(left, right, a_font, b_font, a_style, b_style):
         float(np.nan_to_num(before)) * b_style.size * b_style.stretch
 
 
+def _is_drawn(token, end):
+    """Whether the letter at one end of a word (0 or -1) is drawn from the font, not taken from print."""
+    return token.kept is None and not (token.glyphs and isinstance(token.glyphs[end][0], Glyph))
+
+
 class _Spacer:
     """Gaps between words. Printed gaps are kept, also wide ones that act as tabs."""
 
     def __init__(self, model, style, font, renderer):
         self.model, self.scale = model, style.size / model.style.size
         auto = model.style
-        self.next, seen = {}, []
+        self.next, self.line, seen = {}, {}, []
         for row in model.rows:
+            start = len(seen)
             for a, b in zip(row.words, row.words[1:]):
                 self.next[id(a)] = b
                 seen.append(b.x0 - a.x1 - _bearings(a.text, b.text, a.face, b.face, auto, auto))
+            if len(seen) - start > 3:          # Lines set to full width have gaps of their own
+                self.line.update({id(a): float(np.median(seen[start:])) for a in row.words})
         natural = renderer.advance(" ", auto, model.matches[0].font) + \
             2 * auto.letter_spacing * auto.stretch
         close = [g for g in seen if g < max(2.2 * natural, .9 * auto.size)]
@@ -678,8 +686,13 @@ class _Spacer:
         self.true = float(np.clip(np.median([
             (w.x1 - w.x0) / max(1e-3, _extent(w.text, w.face, auto))
             for r in model.rows for w in r.words]), .85, 1.15))
+        # The edge of printed ink is found a little inside its soft outline, so printed gaps come out
+        # wider than the font's own. A drawn word has no such edge: its side of a gap is that much less.
+        # A larger difference is how the text was set, not how it was measured.
+        plain = max(natural, renderer.advance(" ", auto, model.matches[0].font))
+        self.inside = usual - plain if 0 < usual - plain < .08 * auto.size else 0.0
         self.usual = usual * self.scale if spaced and (
-            font.family == model.matches[0].font.family) else own
+            font.family == model.matches[0].font.family) else own + self.inside * self.scale
         self.limit = max(2.2 * usual, .9 * auto.size)
 
     def _printed(self, a, b):
@@ -698,6 +711,11 @@ class _Spacer:
                 extra = word.x1 - word.x0 - _extent(word.text, word.face, auto) * self.true
                 if token.kept is None and extra > .06 * auto.size:
                     return gap + min(missing, extra)
+        # The thin end of a letter may be lost in the paper, which makes a gap look wide. It must not
+        # stay wide when another word comes there.
+        usual = self.line.get(id(a.source), self.common)
+        if (a.kept is None or b.kept is None) and 0 < gap - usual < .15 * auto.size:
+            return usual
         return gap
 
     def tab(self, a, b):
@@ -709,6 +727,7 @@ class _Spacer:
         gap = self._printed(a, b)
         gap = self.usual if gap is None or gap > self.limit else gap * self.scale
         edge = _bearings(a.text, b.text, a.font, b.font, a.style, b.style)
+        edge -= .5 * self.inside * self.scale * (_is_drawn(a, -1) + _is_drawn(b, 0))
         return max(.08 * min(a.style.size, b.style.size), gap + edge)
 
 

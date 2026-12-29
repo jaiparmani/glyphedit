@@ -170,6 +170,23 @@ def certificate(word):
     return photographed(sheet, [[30, 40], [758, 18], [778, 336], [12, 316]], (808, 366))
 
 
+def gaps(image, quad):
+    """Widths of the white space between words of a line, from the page's pixels."""
+    (x0, y0), (x1, y1) = np.int32(np.min(quad, 0)), np.int32(np.max(quad, 0)) + 1
+    m = image[y0:y1, x0:x1].astype(np.float32) @ np.float32([.299, .587, .114])
+    paper = cv2.GaussianBlur(cv2.dilate(m, np.ones((25, 25))), (0, 0), 9)
+    ink = (cv2.GaussianBlur(paper - m, (0, 0), .7) > .35 * np.percentile(paper - m, 98)).any(0)
+    at = np.flatnonzero(ink)
+    return [int(g) for g in np.diff(at) if g > .16 * (y1 - y0)]
+
+
+def test_gaps_beside_a_new_word_are_as_wide_as_the_others(opened):
+    ideal = certificate("station")
+    quad = next(t.quad for t in ideal.truth if "station" in t.text)
+    _, _, after = edited(opened, certificate("market"))
+    assert np.abs(np.subtract(gaps(after, quad)[-2:], gaps(ideal.image, quad)[-2:])).sum() <= 1
+
+
 def test_words_that_move_along_stay_as_dark_in_uneven_light(opened):
     def sign(number):
         sheet = Sheet(968, 396, (236, 190, 40))
