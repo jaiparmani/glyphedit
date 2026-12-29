@@ -233,6 +233,43 @@ def darkshot(picture):
     return shot
 
 
+def phone(picture):
+    """A light phone screen saved as JPEG: a rounded photo, with strong lines near its edge, on a white card."""
+    sheet = Sheet(560, 900, (240, 241, 245))
+    text(sheet, 36, 70, 2, 24, 38, (40, 42, 48))
+    photo = fit(picture, 476, 340).astype(np.float32)
+    photo[-12:] = photo[-12:] * .35 + (24, 34, 30)  # A dark bank along the water
+    photo[:, 9:13] *= .5                       # A mast near the side
+    masks = []
+    for x, y, w, h, r in ((26, 170, 508, 480, 40), (42, 186, 476, 340, 28)):
+        layer = Image.new("L", (560 * 4, 900 * 4))
+        ImageDraw.Draw(layer).rounded_rectangle((x * 4, y * 4, (x + w) * 4 - 1, (y + h) * 4 - 1), r * 4, 255)
+        masks.append(np.asarray(layer.resize((560, 900), Image.BOX), np.float32)[..., None] / 255)
+    sheet.base += (255 - sheet.base) * masks[0]
+    full = sheet.base.copy()
+    full[186:526, 42:518] = np.clip(photo, 0, 255)
+    sheet.base += (full - sheet.base) * masks[1]
+    text(sheet, 50, 570, 2, 22, 36, (40, 42, 48), start=3)
+    shot = sheet.finish(0, 0, 1)
+    shot.where, shot.radius = box(42, 186, 476, 340), 28
+    shot.image = jpeg(shot.image, 95)
+    return shot
+
+
+def darkpage(picture):
+    """A dark web page saved as JPEG; the photo starts with a darker strip."""
+    sheet = Sheet(760, 760, (18, 20, 26))
+    text(sheet, 50, 60, 3, 24, 38, (226, 228, 234))
+    photo = fit(picture, 660, 400).astype(np.float32)
+    photo[:4] = photo[:4] * .55 + 10
+    sheet.base[190:590, 50:710] = np.clip(photo, 0, 255)
+    text(sheet, 50, 640, 3, 24, 38, (180, 184, 194), start=2)
+    shot = sheet.finish(0, 0, 1)
+    shot.where = box(50, 190, 660, 400)
+    shot.image = jpeg(shot.image, 86)
+    return shot
+
+
 def terrace(picture):
     """A picture with evenly repeated fine windows, printed without dots and scanned a little crooked."""
     sheet = Sheet(1000, 800, (250, 248, 244))
@@ -332,7 +369,7 @@ SCENES = dict(newspaper=newspaper, magazine=magazine, matte=matte, poster=poster
               screenshot=screenshot, card=card, tiny=tiny, huge=huge, report=report, copied=copied,
               coarse=lambda p: newspaper(p, 8.4, 45), fine=lambda p: newspaper(p, 3.4, 45, .6),
               moon=blocky, backdrop=matte, night=copied, nightnews=newspaper, neutral=neutral,
-              darkshot=darkshot, terrace=terrace,
+              darkshot=darkshot, terrace=terrace, phone=phone, darkpage=darkpage,
               veryfine=lambda p: newspaper(p, 2.5, 45, .8, (.22, .92)))
 
 
