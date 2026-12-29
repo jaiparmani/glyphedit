@@ -32,7 +32,8 @@ LIMITS = dict(newspaper=(5.5, 3.5, .8, 1.3), magazine=(2, 1.5, .8, 1.3), matte=(
               poster=(2.8, 2.2, .7, 1.3), blocky=(4.5, 3.8, .6, 1.4), dark=(2.8, 2, .8, 1.3),
               card=(5.5, 1.2, .8, 1.3), tiny=(7.5, 3.6, .7, 1.4), screenshot=(.1, .1, .99, 1.01), report=(.1, .1, .99, 1.01),
               copied=(5.5, 3.2, .7, 1.7), coarse=(5.5, 3.3, .7, 2), fine=(6.5, 2.6, .6, 1.3), moon=(5, 3.8, .7, 1.4),
-              night=(2, 1.5, .4, 1.3), nightnews=(4.2, 2, .4, 1.3))
+              night=(2, 1.5, .4, 1.3), nightnews=(4.2, 2, .4, 1.3),
+              veryfine=(4.5, 2, .6, 1.7), neutral=(4.2, 1.8, .7, 1.3))
 
 
 @pytest.mark.parametrize("name", LIMITS)

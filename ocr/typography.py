@@ -31,13 +31,17 @@ class Line:
     ink: np.ndarray                 # RGB
     paper: np.ndarray               # RGB
     words: list = field(default_factory=list)
+    other: np.ndarray = None        # Way from paper to another ink that crosses the text, as a stamp
 
 
-def separate(crop, known_ink=None):
+def separate(crop, known_ink=None, other=None):
     """Split a crop into ink coverage (0..1), ink colour and paper colour.
 
     Tight crops of heavy type can hold more ink than paper; `known_ink` settles which is which.
+    `other` is the way from paper to a second ink, which is left out.
     """
+    if other is not None:
+        return _apart(crop, known_ink, other)
     if known_ink is None and min(crop.shape[:2]) >= 12:
         level = _even_light(crop)
         if level is not None:
@@ -100,6 +104,84 @@ def _even_light(crop):
         return None
     paper = cv2.resize(best[1], (w, h), interpolation=cv2.INTER_LINEAR)
     return level(crop, paper).astype(np.uint8), paper
+
+
+def unmix(delta, text, other):
+    """Amounts of two inks, 0 to 1, in the difference from paper. Each ink is its own difference."""
+    aa, bb, ab = text @ text, other @ other, text @ other
+    p, q = delta @ text, delta @ other
+    det = max(aa * bb - ab * ab, 1e-6)
+    a, b = (p * bb - q * ab) / det, (q * aa - p * ab) / det
+    a, b = np.where(b < 0, p / aa, a), np.where(a < 0, q / bb, b)
+    return np.clip(a, 0, 1).astype(np.float32), np.clip(b, 0, 1).astype(np.float32)
+
+
+def _apart(crop, ink, other):
+    paper = np.median(crop[_plain(crop, ink)], 0).astype(np.float32)
+    return unmix(crop.astype(np.float32) - paper, ink - paper, other)[0], ink, paper
+
+
+def _plain(crop, ink):
+    """The pixels that differ most from an ink: paper."""
+    far = np.abs(crop.astype(np.float32) - ink).sum(2)
+    return far >= np.percentile(far, 60)
+
+
+def second_ink(crop):
+    """Find print in another colour that runs across a line, such as a stamp over an amount.
+
+    Returns (ink of the text, way from paper to the other ink) or None. Coloured words beside
+    black ones are part of the text and do not count.
+    """
+    h, w = crop.shape[:2]
+    if h < 16 or w < 16:
+        return None
+    soft = cv2.GaussianBlur(crop, (0, 0), .8).astype(np.float32)
+    paper = np.median(soft.reshape(-1, 3)[::3], 0)
+    delta = soft - paper
+    size = np.linalg.norm(delta, axis=2)
+    strong = size > max(40, .5 * np.percentile(size, 97))
+    if not 60 < strong.sum() < .6 * h * w:
+        return None
+    way = delta[strong] / size[strong][:, None]
+    middle = way.mean(0)
+    _, axes = np.linalg.eigh(np.cov((way - middle).T))
+    along = (way - middle) @ axes[:, 2]
+    ends = np.stack([way[along <= np.percentile(along, 10)].mean(0), way[along >= np.percentile(along, 90)].mean(0)])
+    for _ in range(6):
+        near = ((way[:, None] - ends) ** 2).sum(2).argmin(1)
+        if min((near == 0).sum(), (near == 1).sum()) < .06 * len(way):
+            return None
+        ends = np.stack([np.median(way[near == k], 0) for k in (0, 1)])
+    apart = np.linalg.norm(ends[0] - ends[1])
+    place = (way - ends[0]) @ (ends[1] - ends[0]) / max(apart ** 2, 1e-9)
+    if apart < .16 or ((place > .4) & (place < .6)).mean() > .1:
+        return None                            # One ink, with the colour noise of a photo
+    kinds = np.zeros((2, h, w), np.uint8)
+    for k in (0, 1):
+        kinds[k][strong] = near == k
+    # Fringes of compressed colour are thin. Print in another colour has a body of its own.
+    kinds = [cv2.morphologyEx(k, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)) for k in kinds]
+    found = []
+    for k, other in ((0, 1), (1, 0)):
+        text, over = kinds[k], kinds[other]
+        rows, rows2 = np.flatnonzero(text.sum(1) > 1), np.flatnonzero(over.any(1))
+        if len(rows) < 6 or len(rows2) < 6:
+            continue
+        spread = text.any(0).mean()
+        shared = cv2.dilate(text, np.ones((1, h | 1), np.uint8)).any(0)[over.any(0)].mean()
+        runs_out = over[:2].any() or over[-2:].any()
+        found.append((spread - .8 * bool(text[:2].any() or text[-2:].any()), shared, runs_out, k))
+    if not found:
+        return None
+    _, shared, runs_out, k = max(found)
+    if shared < .4 or not runs_out:
+        return None
+    strength = [np.median(size[strong][near == j]) for j in (k, 1 - k)]
+    core = crop[strong][near == k]
+    ink = np.median(core[size[strong][near == k] >= strength[0]], 0).astype(np.float32)
+    top = np.percentile(size[strong][near == 1 - k], 70)
+    return ink, (ends[1 - k] * top).astype(np.float32)
 
 
 def _separate(crop, known_ink):
@@ -205,8 +287,9 @@ def scan_line(image, quad, sag=0.0, pad_share=.25, target=44, most=3.0):
     scale = float(np.clip(target / height, .25, most))
     pad = height * pad_share
     crop = geo.rectify(image, quad, pad, scale, sag)
-    alpha, ink, paper = separate(crop)
-    return crop, alpha, ink, paper, scale, pad
+    second = second_ink(crop)
+    alpha, ink, paper = separate(crop, *second) if second else separate(crop)
+    return crop, alpha, ink, paper, scale, pad, second and second[1]
 
 
 def refine(image, quad, hindi=False):
@@ -235,7 +318,7 @@ def _headline(mask, height):
 
 
 def _outline(image, quad, margin, hindi=False):
-    _, alpha, _, _, scale, pad = scan_line(image, quad, pad_share=margin)
+    _, alpha, _, _, scale, pad, _ = scan_line(image, quad, pad_share=margin)
     height = geo.size(quad)[1] * scale
     _, mask, stats = clean(alpha, pad * scale, height)
     if not len(stats):
@@ -373,10 +456,11 @@ def ink_box(alpha, a, b, top, bottom):
 
 def measure(image, quad, text, sag=0.0):
     """Full measurement of one line, in its rectified space."""
-    crop, raw, ink, paper, scale, pad = scan_line(image, quad, sag)
+    crop, raw, ink, paper, scale, pad, other = scan_line(image, quad, sag)
     width, height = geo.size(quad)
     alpha, mask, _ = clean(raw, pad * scale, height * scale)
-    line = Line(text, np.asarray(quad, float), width, height, sag, scale, pad, alpha, ink, paper)
+    line = Line(text, np.asarray(quad, float), width, height, sag, scale, pad, alpha, ink, paper,
+                other=other)
     tokens = text.split()
     for token, (a, b) in zip(tokens, split_words(mask, tokens)):
         a, b = int(a), max(int(a) + 1, int(np.ceil(b)))
