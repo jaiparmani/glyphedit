@@ -1,5 +1,22 @@
 # Test report
 
+## Hindi, 29 December 2026
+
+An Apple silicon Mac, busy with other work.
+
+| Suite | Result |
+|---|---|
+| Python (`tests/`, `test_editor.py`) | 389 passed |
+| Frontend units, type check, build | 54 passed, no errors |
+| Chromium, WebKit, iPhone and iPhone landscape (emulated) | 63 passed, 14 skipped, 1 WebKit test failed. It then passed three times out of three alone |
+| Firefox, in Linux | 18 passed, 6 skipped. Before, while benchmarks were running, one test ran out of time |
+| Built site, a Hindi page read and edited | Works in Chromium |
+| Server image with a limit of 1 GB | Six pages read, edited and exported, four of them Hindi. No failed request, 951 MB peak |
+
+Not tested with Hindi: a physical phone, Safari or Firefox with the built site, real scans.
+
+## Audit
+
 27 December 2026, on an Apple silicon Mac, after merging `main`. The Mac was busy with other work throughout.
 
 | Suite | Result |
