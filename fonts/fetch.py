@@ -21,6 +21,7 @@ ofl/arimo ofl/cousine
 ofl/tinos ofl/carlito ofl/caladea ofl/gelasio
 ofl/poppins ofl/nunito ofl/raleway
 ofl/notosansdevanagari ofl/notoserifdevanagari
+ofl/hind ofl/mukta ofl/martel ofl/laila ofl/yantramanav ofl/tirodevanagarihindi ofl/eczar
 """.split()
 # Drop-in metrics for the fonts of ordinary office documents: Arimo is Arial and Helvetica,
 # Tinos is Times New Roman, Cousine is Courier New, Carlito is Calibri, Caladea is Cambria and

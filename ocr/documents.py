@@ -23,7 +23,7 @@ from engine import MissingLetters
 from objects.pages import Objects
 
 from . import geometry as geo
-from . import layout, paint, registry, sensitive
+from . import layout, paint, registry, sensitive, shaping
 from .catalog import DATA, EQUIVALENTS, catalog
 from .interfaces import Style
 
@@ -393,7 +393,7 @@ class Document:
             line = self._measured(n)[0][lid][0][0].line
             if not line.words:
                 return None
-            matcher, fonts = registry.get("fonts"), catalog.ensure().fonts
+            matcher, fonts = registry.get("fonts"), catalog.offered(self._hindi(n))
             # A page uses few fonts. Once some lines are known, try theirs first and search the
             # whole collection only if none of them fits well.
             if len(seen) >= 3:
@@ -409,6 +409,10 @@ class Document:
         seen, good = cache.get((self.meta["id"], "families", n), lambda: (set(), set()))
         return cache.get((self.meta["id"], "reading", n, lid), make)
 
+    def _hindi(self, n):
+        """Whether a page has Hindi, whose fonts then compete for its English lines too."""
+        return any(shaping.shaped(r["text"]) for r in self.regions(n))
+
     def _fonts(self, n, members):
         """Fonts of some lines, with the help of similar lines around them."""
         rows, _ = self._measured(n)
@@ -423,7 +427,7 @@ class Document:
         known = {m["id"]: self._reading(n, m["id"]) for m in order[:3]}
         if len(members) > 3:
             likely = {f.family for r in known.values() if r for f in r.fits[:6]}
-            fonts = [f for f in catalog.ensure().fonts if f.family in likely]
+            fonts = [f for f in catalog.offered(self._hindi(n)) if f.family in likely]
             for m in order[3:]:
                 line = rows[m["id"]][0][0].line
                 known[m["id"]] = registry.get("fonts").read(line, fonts, likely) \
@@ -485,7 +489,7 @@ class Document:
             raise Conflict("Part of this text is already edited. Restore that edit first.")
         text = unicodedata.normalize("NFC", text.replace("\r\n", "\n").replace("\r", "\n"))
         text = "\n".join(re.sub(r"[^\S\n]+", " ", row).strip() for row in text.split("\n"))
-        if len(text) > 5000 or any(not c.isprintable() for c in text if c != "\n"):
+        if len(text) > 5000 or any(not c.isprintable() for c in text if c not in shaping.JOINERS + "\n"):
             raise ValueError("Enter up to 5,000 printable characters.")
         model = self.model(n, rid)
         quad = geo.as_quad(quad if quad is not None else region["quad"])

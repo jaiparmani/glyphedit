@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 
 from ..interfaces import OcrLine
+from . import hindi
 from .lines import settle, upright
 
 # Use cached models without asking a model host whether it is reachable.
@@ -51,7 +52,7 @@ class PaddleEngine:
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._model = self._reader = None
+        self._model = self._reader = self._hindi = None
 
     def load(self):
         with self._lock:
@@ -60,6 +61,9 @@ class PaddleEngine:
                 self._model = PaddleOCR(
                     use_doc_orientation_classify=False, use_doc_unwarping=False,
                     use_textline_orientation=True, **_pipeline_options(), **_inference_options())
+                if not _hosted():
+                    from .onnx import HindiReader
+                    self._hindi = HindiReader()
         return self._model
 
     def read(self, image):
@@ -67,6 +71,14 @@ class PaddleEngine:
         # The overlap re-reader loads a second recognizer; keep one model in the cloud.
         if _hosted():
             return [v for v in lines if v.text and v.confidence > .3]
+        work, answer = hindi.pick(image, lines), None
+        while self._hindi:
+            try:
+                name, crop = work.send(answer)
+            except StopIteration as done:
+                lines = done.value
+                break
+            answer = self._hindi(crop) if name == "hindi" else (*self._recognise(crop), None)
         steps = settle(image, lines)
         answer = None
         while True:

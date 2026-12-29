@@ -8,8 +8,14 @@ same pages. The two splits never share a font family, a seed or a sentence:
 
 `office` pages use fonts from the operating system (Times New Roman, Arial, Georgia ...) to show
 what happens to ordinary office documents. They are skipped where those fonts are missing.
+
+`hindi-dev` and `hindi-heldout` hold Hindi lines, lines that mix Hindi and English, and English
+lines, under the same rule: no font family, seed or sentence is shared.
 """
+import re
+
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 import cv2
@@ -100,6 +106,23 @@ def families(split):
             static("Cousine", "cousine", "Cousine"),
             variable("Roboto Slab", "robotoslab", "RobotoSlab[wght].ttf"),
         ]
+    if split == "hindi-dev":
+        plain = ("Regular", "Bold")
+        return [
+            variable("Noto Sans Devanagari", "notosansdevanagari", "NotoSansDevanagari[wdth,wght].ttf"),
+            static("Martel", "martel", "Martel", plain),
+            static("Hind", "hind", "Hind", plain),
+            variable("Eczar", "eczar", "Eczar[wght].ttf"),
+        ]
+    if split == "hindi-heldout":
+        plain = ("Regular", "Bold")
+        return [
+            static("Mukta", "mukta", "Mukta", plain),
+            variable("Noto Serif Devanagari", "notoserifdevanagari", "NotoSerifDevanagari[wdth,wght].ttf"),
+            static("Laila", "laila", "Laila", plain),
+            static("Yantramanav", "yantramanav", "Yantramanav", plain),
+            static("Poppins", "poppins", "Poppins"),
+        ]
     if split == "heldout":
         return [
             variable("Roboto", "roboto", "Roboto[wdth,wght].ttf", "Roboto-Italic[wdth,wght].ttf"),
@@ -157,6 +180,99 @@ TEXT = {
                ("Volunteers", "Musicians")]),
 }
 TEXT["office"] = TEXT["dev"]
+TEXT["hindi-dev"] = dict(
+    labels=["नाश्ता", "कमरा", "भोजन", "पार्किंग", "बगीचा", "पुस्तकालय", "Check-in", "धुलाई",
+            "Wi-Fi सुविधा", "यात्रा", "Room service", "स्वागत कक्ष"],
+    values=["सुबह 7:00 से 10:30 तक", "दूसरी मंज़िल पर दो बड़े पलंग", "शाम को गरम रोटी और सब्ज़ी",
+            "सभी मेहमानों के लिए निःशुल्क", "फूलों के बीच बैठने की जगह", "रात ९ बजे तक खुला रहता है",
+            "after 14:00 at the front desk", "अगली सुबह तक तैयार", "password रिसेप्शन पर मिलेगा",
+            "हर 45 मिनट में shuttle बस", "call before 21:00", "मुख्य द्वार के पास"],
+    prose=["यह छोटा होटल नदी के किनारे एक पुराने बगीचे में बना है।",
+           "मेहमान रसोई के पीछे रखी साइकिलें उधार ले सकते हैं।",
+           "ताज़ी रोटी हर सुबह पास की बेकरी से आती है।",
+           "हमारे कर्मचारी आपको छोटी और लंबी सैर के रास्ते बता सकते हैं।",
+           "कृपया अंतिम दिन ग्यारह बजे से पहले चाबी लौटा दें।",
+           "Guests may borrow bicycles from the shed.",
+           "अपना booking नंबर front desk पर दिखाएँ।",
+           "दूसरी मंज़िल का शांत वाचनालय देर तक खुला रहता है।",
+           "बच्चों के लिए खेल का मैदान पूर्व दिशा में है।",
+           "Online भुगतान के लिए QR code स्कैन करें।",
+           "वर्षा ऋतु में छाता साथ रखना अच्छा रहेगा।",
+           "Fresh bread arrives early each day."],
+    titles=["नदी किनारे का घर", "आपका स्वागत है", "Weekend योजना", "घर के नियम"],
+    swaps=[("नाश्ता", "व्यंजन"), ("भोजन", "मिष्ठान्न"), ("कमरा", "विश्राम"), ("यात्रा", "प्रस्थान"),
+           ("बगीचा", "उद्यान"), ("धुलाई", "सफ़ाई")])
+TEXT["hindi-heldout"] = dict(
+    labels=["कार्यशाला", "प्रवेश शुल्क", "मुख्य मंच", "प्राथमिक उपचार", "टिकट", "हस्तशिल्प",
+            "Food stalls", "खोया-पाया", "Workshop सूची", "स्वयंसेवक", "Quiet hour", "संगीत"],
+    values=["हॉल 4 में 9:15 बजे शुरू", "वयस्क 50 रुपये, बच्चे 20 रुपये", "शाम 6:30 से रात १० बजे तक",
+            "उत्तरी फाटक के बगल में", "30 जून तक online बिक्री", "साठ से अधिक स्थानीय कारीगर",
+            "soup, salad and fruit", "नीले तंबू में पूछताछ करें", "website पर उपलब्ध है",
+            "रोज़ 8:45 बजे मिलते हैं", "between 13:00 and 14:00", "शास्त्रीय गायन और तबला"],
+    prose=["ग्रीष्म मेला नौवें वर्ष फिर से घास के मैदान में लौट रहा है।",
+           "आगंतुक मिट्टी के बर्तन, बुनाई और लकड़ी की नक्काशी सीख सकते हैं।",
+           "शाम को पानी के पास ठंड बढ़ जाती है, इसलिए जैकेट लाएँ।",
+           "छोटे बच्चों के साथ एक वयस्क का होना आवश्यक है।",
+           "पुराने स्टेशन से बसें प्रत्येक बीस मिनट पर चलती हैं।",
+           "समिति उन सबका धन्यवाद करती है जिन्होंने चित्र बनाए।",
+           "Bring a jacket because evenings grow cold.",
+           "कार्यक्रम की PDF फ़ाइल email से भेजी जाएगी।",
+           "विद्यार्थी अपना पहचान-पत्र दिखाकर छूट प्राप्त करें।",
+           "नक्शा mobile app में भी देखा जा सकता है।",
+           "Buses leave every twenty minutes.",
+           "झूलों और नौकाओं के लिए अलग पंक्ति बनाएँ।"],
+    titles=["ग्राम उत्सव", "क्या देखें", "Saturday कार्यक्रम", "कारीगरों की गली"],
+    swaps=[("कार्यशाला", "पूर्वाभ्यास"), ("टिकट", "बिल्ला"), ("संगीत", "नृत्य"), ("हस्तशिल्प", "चित्रकला"),
+           ("स्वयंसेवक", "कलाकार")])
+
+
+@lru_cache(8)
+def _shaper(face):
+    import uharfbuzz as hb
+    font = hb.Font(hb.Face(hb.Blob.from_file_path(face.path)))
+    font.scale = (1000, 1000)
+    if face.axes:
+        tags = [a.tag for a in font.face.axis_infos]
+        font.set_variations(dict(zip(tags, face.axes)))
+    return font
+
+
+@lru_cache(None)
+def _western_digits(face):
+    """Some fonts, such as Hind, print 9 for ९. What is printed counts as the right answer."""
+    if not _shaper(face).get_nominal_glyph(ord("९")):
+        return False
+    a, b = (cv2.resize(shaped(c, face, 200)[1], (60, 90)).astype(float) for c in "९9")
+    return float(np.corrcoef(a.ravel(), b.ravel())[0, 1]) > .9
+
+
+def as_printed(text, face):
+    return text.translate(str.maketrans("०१२३४५६७८९", "0123456789")) if is_hindi(text) and \
+        _western_digits(face) else text
+
+
+def is_hindi(text):
+    return bool(re.search("[\u0900-\u097f]", text))
+
+
+def shaped(text, face, size):
+    """Draw a word with HarfBuzz. Returns (advance, ink, left, top), up being positive."""
+    import uharfbuzz as hb
+    font, raster, pen = _shaper(face), hb.RasterDraw(), 0.0
+    k = size / 1000
+    for piece in re.findall("[A-Za-z]+|[^A-Za-z]+", text):
+        buffer = hb.Buffer()
+        buffer.add_str(piece)
+        buffer.guess_segment_properties()
+        hb.shape(font, buffer)
+        for info, at in zip(buffer.glyph_infos, buffer.glyph_positions):
+            raster.transform = (k, 0, 0, k, pen + at.x_offset * k, at.y_offset * k)
+            raster.draw_glyph(font, info.codepoint)
+            pen += at.x_advance * k
+    image = raster.render()
+    e = image.extents
+    ink = np.frombuffer(image.buffer, np.uint8).reshape(e.height, e.stride)[::-1, :e.width]
+    return pen, ink, e.x_origin, e.y_origin + e.height
 
 
 class Sheet:
@@ -174,12 +290,16 @@ class Sheet:
         words, pen = [], x
         space = font.getlength(" ") / S + 2 * spacing
         for word in text.split(" "):
-            width = font.getlength(word) / S + spacing * (len(word) - 1)
+            drawn = shaped(word, face, size * S) if is_hindi(word) else None
+            width = drawn[0] / S if drawn else font.getlength(word) / S + spacing * (len(word) - 1)
             left, top = int(pen - size * .5), int(y - size * 1.3)
             shape = (int(width + size * 1.2), int(size * 1.9))
             layer = Image.new("L", (shape[0] * S, shape[1] * S))
             draw = ImageDraw.Draw(layer)
-            if spacing:
+            if drawn:
+                _, ink, across, up = drawn
+                layer.paste(Image.fromarray(ink), (round((pen - left) * S + across), round((y - top) * S - up)))
+            elif spacing:
                 at = (pen - left) * S
                 for char in word:
                     draw.text((at, (y - top) * S), char, font=font, fill=255, anchor="ls")
@@ -202,6 +322,7 @@ class Sheet:
         """`parts` are (text, face, size, colour)."""
         words = []
         for text, face, size, color in parts:
+            text = as_printed(text, face)
             x, found = self.run(x, y, text, face, size, color, spacing)
             words += found
         points = np.concatenate([w.quad for w in words])
@@ -214,6 +335,7 @@ class Sheet:
 
 
 KINDS = ["mixed", "prose", "table", "emphasis", "columns", "caps"]
+HINDI_KINDS = ["prose", "mixed", "table", "prose", "emphasis", "columns"]     # Hindi has no capitals
 QUALITIES = ["clean", "clean", "clean", "jpeg", "tilted", "small", "noisy", "quarter"]
 
 
@@ -256,15 +378,22 @@ def draw(kind, faces, words, rng, size, swap=None):
     elif kind == "table":
         cells = [x, x + size * 13]
         sheet.rule(x - size * .5, y - size * 1.25, w - x, y - size * 1.25 + 2, (150, 150, 150))
-        for i, (label, value) in enumerate([("Item", "Details"), *chosen[:7]]):
+        for i, (label, value) in enumerate([("विवरण", "जानकारी") if is_hindi(words["titles"][0])
+                                            else ("Item", "Details"), *chosen[:7]]):
             face = bold if i == 0 else regular
             for at, text in zip(cells, (change(label), value)):
                 sheet.line(at, y, [(text, face, size, ink)])
             sheet.rule(x - size * .5, y + size * .5, w - x, y + size * .5 + 1, (170, 170, 170))
             y += lead
     elif kind == "emphasis":                   # A bold or italic word inside regular text
+        hindi = any(is_hindi(l) for l in words["labels"])
         for i, (label, value) in enumerate(chosen[:6]):
-            face = bold if i % 2 == 0 else italic
+            face = bold if i % 2 == 0 or hindi else italic
+            if hindi:
+                sheet.line(x, y, [("यहाँ", regular, size, ink), (change(label), face, size, ink),
+                                  ("– " + value, regular, size, ink)])
+                y += lead
+                continue
             sheet.line(x, y, [("The", regular, size, ink), (change(label), face, size, ink),
                               ("is " + value, regular, size, ink)])
             y += lead
@@ -322,10 +451,12 @@ CLEAN = ("clean", "jpeg", "tilted", "quarter")  # `small` and `noisy` are report
 
 
 def spec(split, n):
-    seed = {"dev": 1000, "heldout": 900_000, "office": 50_000}[split] + n
+    seed = {"dev": 1000, "heldout": 900_000, "office": 50_000, "hindi-dev": 2000,
+            "hindi-heldout": 1_900_000}[split] + n
     rng = np.random.default_rng(seed)
     groups = families(split)
-    return seed, KINDS[n % len(KINDS)], QUALITIES[(n // len(KINDS) + n) % len(QUALITIES)], \
+    kinds = HINDI_KINDS if split.startswith("hindi") else KINDS
+    return seed, kinds[n % len(kinds)], QUALITIES[(n // len(kinds) + n) % len(QUALITIES)], \
         groups[n % len(groups)], float(rng.choice([22, 26, 30, 36]))
 
 
@@ -336,4 +467,4 @@ def make(split, n, swap=None):
     return Page(f"{split}-{n:03d}", kind, quality, image, sheet.lines)
 
 
-COUNTS = {"dev": 60, "heldout": 60, "office": 24}
+COUNTS = {"dev": 60, "heldout": 60, "office": 24, "hindi-dev": 60, "hindi-heldout": 60}

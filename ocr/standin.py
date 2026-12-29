@@ -35,7 +35,7 @@ class NeedsFont(ValueError):
 
 def suggest(data, n, span, text):
     """Returns (font, whether it is the same typeface)."""
-    able = [f for f in catalog.ensure().fonts if f.source == "bundled" and not (
+    able = [f for f in catalog.offered() if f.source == "bundled" and not (
         f.axes and f.style.split()[0] in ("Display", "Condensed")) and _draws(f, text)]
     if not able:
         raise ValueError("No available font has all of these letters.")

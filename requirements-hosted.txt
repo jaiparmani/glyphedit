@@ -9,4 +9,5 @@ numpy==2.3.5
 opencv-contrib-python==4.10.0.84
 fonttools==4.69.1
 brotli==1.2.1
+uharfbuzz==0.57.0
 onnxruntime==1.32.0

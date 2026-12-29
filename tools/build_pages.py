@@ -28,6 +28,7 @@ def pack_code(target):
             pack.writestr(zipfile.ZipInfo(name, STAMP), data, zipfile.ZIP_DEFLATED)
         for path in files:
             add(path.relative_to(ROOT).as_posix(), path.read_bytes())
+        add("ocr/engines/hindi.txt", (ROOT / "ocr" / "engines" / "hindi.txt").read_bytes())
         add("bridge.py", (ROOT / "pages" / "bridge.py").read_bytes())
         add("models/characters.txt", (ROOT / "models" / "characters.txt").read_bytes())
 

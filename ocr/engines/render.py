@@ -6,6 +6,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from .. import geometry as geo
+from .. import shaping
 from ..catalog import catalog, load
 
 
@@ -24,7 +25,12 @@ def _length(font_id, text):
 
 
 def advances(text, font):
-    """Pen position of each character and the end, in em units, with pair kerning."""
+    """Pen position of each character and the end, in em units, with pair kerning.
+
+    For Hindi these are the positions of whole letters: a conjunct with its vowel sign is one.
+    """
+    if shaping.shaped(text):
+        return shaping.glyphs(text, font)[1]
     pen, out = 0.0, [0.0]
     for i, char in enumerate(text):
         pen += _length(font.id, char)
@@ -41,8 +47,15 @@ def coverage(words, font, size, spacing=0.0, stretch=1.0, margin=2):
     Returns the array and the position of the baseline origin inside it.
     """
     face = handle(font, size)
-    glyphs = []
+    glyphs, stamps = [], []
     for text, x in words:
+        if shaping.shaped(text):
+            at = x / stretch
+            drawn = shaping.draw(text, font, size, at - np.floor(at), spacing / stretch)
+            if drawn:
+                ink, ox, oy = drawn
+                stamps.append((ink, int(np.floor(at)) - ox, -oy))
+            continue
         for char, pen in zip(text, advances(text, font)):
             glyphs.append((char, x / stretch + pen * size))
         if spacing:
@@ -51,10 +64,11 @@ def coverage(words, font, size, spacing=0.0, stretch=1.0, margin=2):
                 char, at = glyphs[-n + k]
                 glyphs[-n + k] = (char, at + k * spacing / stretch)
     boxes = [face.getbbox(c, anchor="ls") for c, _ in glyphs]
-    left = min((x + b[0] for (_, x), b in zip(glyphs, boxes)), default=0)
-    right = max((x + b[2] for (_, x), b in zip(glyphs, boxes)), default=1)
-    top = min((b[1] for b in boxes), default=0)
-    bottom = max((b[3] for b in boxes), default=1)
+    left = min([x + b[0] for (_, x), b in zip(glyphs, boxes)] + [x for _, x, _ in stamps], default=0)
+    right = max([x + b[2] for (_, x), b in zip(glyphs, boxes)] +
+                [x + a.shape[1] for a, x, _ in stamps], default=1)
+    top = min([b[1] for b in boxes] + [y for *_, y in stamps], default=0)
+    bottom = max([b[3] for b in boxes] + [y + a.shape[0] for a, _, y in stamps], default=1)
     ox, oy = margin - int(np.floor(left)), margin - int(np.floor(top))
     w, h = int(np.ceil(right)) + ox + margin, int(np.ceil(bottom)) + oy + margin
     canvas = Image.new("L", (max(1, w), max(1, h)))
@@ -62,6 +76,11 @@ def coverage(words, font, size, spacing=0.0, stretch=1.0, margin=2):
     for char, x in glyphs:
         draw.text((ox + x, oy), char, font=face, fill=255, anchor="ls")
     alpha = np.asarray(canvas, np.float32) / 255
+    if stamps:
+        alpha = alpha.copy()
+    for ink, x, y in stamps:
+        view = alpha[oy+y:oy+y+ink.shape[0], ox+x:ox+x+ink.shape[1]]
+        np.maximum(view, ink, out=view)
     if abs(stretch - 1) > 1e-3:
         alpha = cv2.resize(alpha, (max(1, round(alpha.shape[1] * stretch)), alpha.shape[0]),
                            interpolation=cv2.INTER_LINEAR)
@@ -107,7 +126,7 @@ class PillowRenderer:
 
     def advance(self, text, style, font):
         return (advances(text, font)[-1] * style.size +
-                max(0, len(text) - 1) * style.letter_spacing) * style.stretch
+                shaping.gaps(text) * style.letter_spacing) * style.stretch
 
     def draw(self, words, quad, style, font, finish, shape, sag=0.0):
         words = [w for w in words if w.text]

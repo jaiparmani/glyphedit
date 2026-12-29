@@ -12,6 +12,7 @@ import numpy as np
 
 from ..catalog import ROOT
 from ..interfaces import OcrLine
+from . import hindi
 from .lines import settle, upright
 
 MODELS = Path(os.environ.get("GLYPHEDIT_MODELS", ROOT / "models"))
@@ -59,7 +60,10 @@ def detect(image, tile):
 
 
 def steps(image, characters, limit=4000, tile=None):
-    """Read a page. Text is detected at up to `limit` pixels on the long side."""
+    """Read a page. Text is detected at up to `limit` pixels on the long side.
+
+    `characters` lists the alphabet of each recogniser, "rec" and "hindi".
+    """
     h, w = image.shape[:2]
     scale = min(1.0, limit / max(h, w))
     if min(h, w) * scale < 64:
@@ -73,29 +77,40 @@ def steps(image, characters, limit=4000, tile=None):
         crop = cut(image, quad)
         flip = (yield "ori", normal(cv2.resize(crop, (160, 80))))[0]
         turned = bool(flip[1] > flip[0])
-        text, score = yield from recognise(np.rot90(crop, 2) if turned else crop, characters)
+        text, score, _ = yield from recognise(np.rot90(crop, 2) if turned else crop, characters)
         lines.append(OcrLine(text, score, upright(quad, turned)))
-    again = settle(image, lines)
-    answer = None
+    work, answer = hindi.pick(image, lines), None
+    while True:
+        try:
+            name, crop = work.send(answer)
+        except StopIteration as done:
+            lines = done.value
+            break
+        answer = yield from recognise(crop, characters, name)
+    again, answer = settle(image, lines), None
     while True:
         try:
             crop = again.send(answer)
         except StopIteration as done:
             return done.value
-        answer = yield from recognise(crop, characters)
+        answer = (yield from recognise(crop, characters))[:2]
 
 
-def recognise(crop, characters):
+def recognise(crop, characters, name="rec"):
+    """Returns the text, its certainty and (character, certainty, place from 0 to 1) of each letter."""
     h, w = crop.shape[:2]
     wide = min(3200, int(np.ceil(48 * w / h)))
     small = cv2.resize(crop, (max(1, wide), 48)).astype(np.float32)[:, :, ::-1] / 127.5 - 1
     padded = np.zeros((1, 3, 48, max(320, wide)), np.float32)
     padded[0, :, :, :wide] = small.transpose(2, 0, 1)
-    odds = (yield "rec", padded)[0]
+    odds = (yield name, padded)[0]
     best, sure = odds.argmax(1), odds.max(1)
     keep = (best != 0) & np.r_[True, best[1:] != best[:-1]]     # CTC: 0 is blank
-    text = "".join(characters[i - 1] for i in best[keep]).strip()
-    return text, float(sure[keep].mean()) if keep.any() else 0.0
+    known = characters[name]
+    place = (np.flatnonzero(keep) + .5) * padded.shape[3] / len(best) / wide
+    letters = [(known[i - 1], float(p), min(1.0, float(x))) for i, p, x in zip(best[keep], sure[keep], place)]
+    text = "".join(c for c, _, _ in letters).strip()
+    return text, float(sure[keep].mean()) if keep.any() else 0.0, letters
 
 
 def boxes(heat, width, height):
@@ -152,7 +167,31 @@ def cut(image, quad):
 
 
 def characters():
-    return (MODELS / "characters.txt").read_text("utf-8").split("\n") + [" "]
+    main = (MODELS / "characters.txt").read_text("utf-8").split("\n") + [" "]
+    return {"rec": main, "hindi": hindi.characters()}
+
+
+def session(name, options=None):
+    import onnxruntime
+    options = options or onnxruntime.SessionOptions()
+    options.log_severity_level = 3
+    return onnxruntime.InferenceSession(str(MODELS / f"{name}.onnx"), options,
+                                        providers=["CPUExecutionProvider"])
+
+
+class HindiReader:
+    """The Devanagari recogniser alone, beside an engine that runs its models differently."""
+
+    def __init__(self):
+        self._model, self._known = session("hindi"), {"hindi": hindi.characters()}
+
+    def __call__(self, crop):
+        work = recognise(crop, self._known, "hindi")
+        _, value = next(work)
+        try:
+            work.send(self._model.run(None, {"x": value})[0])
+        except StopIteration as done:
+            return done.value
 
 
 def _give_back():
@@ -165,7 +204,7 @@ def _give_back():
 
 
 class OnnxEngine:
-    """Needs `pip install onnxruntime` and the files made by tools/convert_models.py."""
+    """Needs the files made by tools/convert_models.py, or tools/fetch_models.py."""
     name = "paddleocr-onnx"
 
     def __init__(self):
@@ -178,9 +217,7 @@ class OnnxEngine:
                 options = onnxruntime.SessionOptions()
                 if HOSTED:                     # Give memory back after every page
                     options.enable_cpu_mem_arena = options.enable_mem_pattern = False
-                self._sessions = {name: onnxruntime.InferenceSession(
-                    str(MODELS / f"{name}.onnx"), options, providers=["CPUExecutionProvider"])
-                    for name in ("det", "ori", "rec")}
+                self._sessions = {name: session(name, options) for name in ("det", "ori", "rec", "hindi")}
                 self._characters = characters()
         return self._sessions
 

@@ -12,6 +12,8 @@ if [ ! -f models/rec.onnx ]; then
     git archive FETCH_HEAD models | tar -x
 fi
 
+[ -f models/hindi.onnx ] || "$python" tools/fetch_models.py models hindi.onnx
+
 (cd frontend && [ -d node_modules ] || npm ci --no-audit --no-fund)
 (cd frontend && npx tsc --noEmit -p tsconfig.json &&
     npx vite build --base ./ --outDir ../_site --emptyOutDir --logLevel warn)
