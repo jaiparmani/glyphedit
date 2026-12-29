@@ -194,7 +194,6 @@ class Dots:
     amount: float = 1.
     soft: float = .7                           # Blur of the dots before a copier raised the contrast
     contrast: float = 0.                       # Steepness of the copier's curve, 0 for none
-
     def hard(self, tone, box, channel):
         """Dots for tones from 0 (ink) to 1 (paper), drawn finely and averaged down to pixels."""
         x0, y0, x1, y1 = box
@@ -796,6 +795,32 @@ def _spread_fast(values, known):
     return out
 
 
+def _stains(page, d, square, reach, noise, wide=6):
+    """What is left of the old picture just outside its measured edge, where that is not quite straight.
+
+    Marks that go on further out, such as shadows, rules and words, belong to the page. `square` is
+    the distance without rounded corners: a bent corner may only seem round.
+    """
+    near, ring = (d <= -reach) & (square > -reach - wide), (square <= -reach - wide) & (square > -reach - wide - 2)
+    if not near.any() or not ring.any():
+        return np.zeros(d.shape, bool)
+    least = 9 + 3 * (float(noise.strength.max()) if noise is not None else 0.)
+    far = _spread_fast(page, square <= -reach - wide - 6)
+    calm = _blur(page, .6)
+    other = (ring & (np.abs(calm - far).max(2) > least)).astype(np.uint8)
+    other = cv2.dilate(other, np.ones((2 * wide + 5,) * 2, np.uint8)) > 0
+    around = _spread_fast(page, square <= -reach - wide)
+    marks = near & ~other & (np.abs(calm - around).max(2) > least)
+    if not marks.any():
+        return marks
+    # It must touch the picture, and gets a margin for its own soft edge.
+    count, labels = cv2.connectedComponents((marks | (d > -reach)).astype(np.uint8), connectivity=8)
+    joined = np.zeros(count, bool)
+    joined[np.unique(labels[d > -reach])] = True
+    marks &= joined[labels]
+    return (cv2.dilate(marks.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0) & near & ~other
+
+
 def replace(image, look, art, edit, spot):
     """New pixels for a picture that is swapped where it is: (RGBA, page box).
 
@@ -832,7 +857,10 @@ def replace(image, look, art, edit, spot):
             behind = np.where((mask < .5)[..., None], bare, behind)
             grain = np.where(mask < .5, mask, 1).astype(np.float32)
         else:
-            behind = np.where(edge[..., None], _spread_fast(page, d <= -reach), page)
+            square = depth(shape, 0, False, box) if spot["radius"] and not spot["oval"] else d
+            stain = _stains(page, d, square, reach, look.camera.noise)
+            touched |= stain
+            behind = np.where((edge | stain)[..., None], _spread_fast(page, (d <= -reach) & ~stain), page)
         m = mask[..., None]
         clean = np.where(touched[..., None], behind * (1 - m) + colour * m, page)
         out = look.develop(clean, box, np.where(touched, grain, 0).astype(np.float32))

@@ -98,6 +98,22 @@ def test_grey_pages_stay_grey(pages):
     assert np.ptp(doc.current(0).astype(int), axis=2).max() == 0
 
 
+def test_no_sliver_of_the_old_picture(pages):
+    """A dark tree cut by an edge that is not quite straight leaves nothing, but marks nearby stay."""
+    shot, _, _ = printed.pair("orchard")
+    q, marks = shot.where, np.zeros(shot.image.shape[:2], np.uint8)
+    at = lambda t, down: tuple(int(v) for v in np.round(q[3] * (1 - t) + q[2] * t + (0, down)))
+    cv2.line(marks, at(.1, 30), at(.7, 30), 1, 2)
+    cv2.line(marks, at(.85, 0), at(.85, 40), 1, 2)  # Starts at the picture and goes on
+    shot.image[marks > 0] = 30
+    doc, o, (_, shown), _ = swap(shot, np.full((840, 1280, 3), (244, 240, 230), np.uint8))
+    level = np.median(shot.image[20:80, 20:-20].reshape(-1, 3), 0)
+    around = inside(shown.shape, q, 9) & (cv2.dilate(marks, np.ones((7, 7), np.uint8)) == 0)
+    assert ((level - shown).max(2)[around] > 40).sum() == 0
+    kept = (marks > 0) & ~inside(shown.shape, q, 10)
+    assert kept.sum() > 800 and np.abs(shown.astype(int) - shot.image)[kept].max() < 6
+
+
 @pytest.mark.parametrize("name", ["phone", "darkpage", "blocky", "screenshot"])
 def test_marks_by_hand_find_the_true_edge(name):
     """Not a line inside the picture, the card around it or the words below, however the mark is off."""

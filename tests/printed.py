@@ -270,6 +270,32 @@ def darkpage(picture):
     return shot
 
 
+def orchard(picture, blur=.6, bend=3.5):
+    """A pale picture whose only strong colours are dark trees cut by its left and lower edge."""
+    paper = (244, 240, 230)
+    sheet = Sheet(900, 800, paper)
+    sheet.base[120:540, 90:730] = np.clip(fit(picture, 640, 420), 0, 250)
+    text(sheet, 90, 620, 3, 24, 38)
+    shot = sheet.finish(blur, 2, 33)
+    shot.where = box(90, 120, 640, 420)
+    y, x = np.mgrid[:800, :900].astype(np.float32)   # The paper bends, so no edge is quite straight
+    shot.image = cv2.remap(shot.image, x + bend * np.sin(np.pi * (y - 120) / 420), y - bend * np.sin(np.pi * (x - 90) / 640),
+                           cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
+    shot = crooked(shot, .5)
+    shot.image = jpeg(shot.image, 60)
+    return shot
+
+
+def trees():
+    """What `orchard` had before: pale sky and grass, and a dark green tree at two edges."""
+    y, x = np.mgrid[:840, :1280].astype(np.float32)
+    out = np.stack([186 - y / 60, 196 - y / 90, 190 - y / 40], -1)
+    out[(x - 20) ** 2 + (y - 420) ** 2 < 70 ** 2] = (24, 74, 34)
+    out[(np.abs(x - 640) < 50) & (y > 420)] = (30, 60, 28)
+    out[(x - 640) ** 2 + (y - 420) ** 2 < 150 ** 2] = (24, 74, 34)
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
 def terrace(picture):
     """A picture with evenly repeated fine windows, printed without dots and scanned a little crooked."""
     sheet = Sheet(1000, 800, (250, 248, 244))
@@ -370,6 +396,7 @@ SCENES = dict(newspaper=newspaper, magazine=magazine, matte=matte, poster=poster
               coarse=lambda p: newspaper(p, 8.4, 45), fine=lambda p: newspaper(p, 3.4, 45, .6),
               moon=blocky, backdrop=matte, night=copied, nightnews=newspaper, neutral=neutral,
               darkshot=darkshot, terrace=terrace, phone=phone, darkpage=darkpage,
+              orchard=orchard,
               veryfine=lambda p: newspaper(p, 2.5, 45, .8, (.22, .92)))
 
 
@@ -390,6 +417,8 @@ def pair(name, old=None, new=None):
     if name == "neutral":
         old = portrait(1020, 740, 1, back=(212, 213, 215)) if old is None else old
         new = portrait(1020, 740, 2, (170, 120, 60), (150, 60, 70), (200, 202, 205)) if new is None else new
+    if name == "orchard":
+        old = trees() if old is None else old
     if name == "backdrop":
         old = scenes.dusk(1020, 560) // 2 + 30 if old is None else old
         new = portrait(1020, 560, 2, back=(222, 223, 225)) if new is None else new
