@@ -911,6 +911,53 @@ def background(image, model, avoid):
     return model.paper
 
 
+def _continued(level, hidden):
+    """Fill the hidden pixels of a drawing by running its strokes on across them.
+
+    Each stroke keeps its direction: a pixel takes what is seen along that direction before and
+    behind the gap, more from the nearer side.
+    """
+    ys, xs = np.nonzero(hidden)
+    if not len(ys) or not level.any():
+        return level
+    seen = (~hidden).astype(np.float32)
+    thick = float(cv2.distanceTransform(hidden.astype(np.uint8), cv2.DIST_L2, 3).max())
+    soft = cv2.GaussianBlur(level * seen, (0, 0), 1.5) / (cv2.GaussianBlur(seen, (0, 0), 1.5) + .02)
+    gx, gy = (cv2.Sobel(soft, cv2.CV_32F, a, b) * cv2.erode(seen, np.ones((3, 3))) for a, b in ((1, 0), (0, 1)))
+    wide = lambda m: cv2.GaussianBlur(m, (0, 0), thick + 2)[ys, xs]
+    xx, yy, xy = wide(gx * gx), wide(gy * gy), wide(gx * gy)
+    along = .5 * np.arctan2(2 * xy, xx - yy) + np.pi / 2
+    reach = int(6 * thick + 8)
+    out = level.copy()
+    sure, value = np.full(len(ys), 1e-9, np.float32), np.zeros(len(ys), np.float32)
+    for turn in np.radians((0, -12, 12, -24, 24)):
+        sides = []
+        for way in (1, -1):
+            dx, dy = way * np.cos(along + turn), way * np.sin(along + turn)
+            far, found = np.full(len(ys), 1e3, np.float32), np.zeros(len(ys), np.float32)
+            open_ = np.arange(len(ys))
+            for t in range(1, reach + 1):
+                x, y = (np.float32(p[open_] + t * d[open_])[None] for p, d in ((xs, dx), (ys, dy)))
+                take = lambda m: cv2.remap(m, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)[0]
+                clear = take(seen) > .95
+                far[open_[clear]], found[open_[clear]] = t, take(level)[clear]
+                open_ = open_[~clear]
+                if not len(open_):
+                    break
+            sides.append((far, found))
+        (d1, v1), (d2, v2) = sides
+        # A stroke looks the same on both sides, and the straight way across is the likely one.
+        cost = np.abs(v1 - v2) * 40 + (d1 + d2) + 10 * abs(turn)
+        weight = np.exp(-cost / 3)
+        sure, value = sure + weight, value + weight * (v1 * d2 + v2 * d1) / (d1 + d2)
+    # Averages are paler than the stroke in its middle and too strong beside it.
+    full = float(np.percentile(level[level > .3 * level.max()], 70))
+    out[ys, xs] = np.clip((value / sure / full - .5) * 1.5 + .5, 0, 1) * full
+    n, label, stats, _ = cv2.connectedComponentsWithStats((out > .05).astype(np.uint8), connectivity=8)
+    out[(stats[:, 4] < 6)[label]] = 0
+    return out
+
+
 def _under(crop, model, lines, mask, avoid, corner):
     """Remove text but leave a stamp that crosses it: clean paper first, then the stamp again."""
     line = next(iter(lines.values()))
@@ -929,12 +976,8 @@ def _under(crop, model, lines, mask, avoid, corner):
         washed = (core == 0) & (marks > 0)
         stamp = np.where(washed, np.clip(dark / own, 0, 1.1), stamp)
         text = np.where(washed, 0, text)
-    hidden = ((text > .3) & (mask > 0)).astype(np.uint8)
-    seen = np.where((stamp > .12) & (hidden == 0), stamp, 0)
-    reach = 2 * int(cv2.distanceTransform(hidden, cv2.DIST_L2, 3).max() + 2.5) + 1
-    joined = cv2.morphologyEx(seen, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (reach, reach)))
-    guess = cv2.inpaint((seen * 255).astype(np.uint8), hidden, 4, cv2.INPAINT_TELEA).astype(np.float32) / 255
-    stamp = np.where(hidden > 0, np.maximum(joined, guess), seen).astype(np.float32)
+    hidden = (text > .15) & (mask > 0)
+    stamp = _continued(np.where((stamp > .12) & ~hidden, stamp, 0).astype(np.float32), hidden)
     again = clean.astype(np.float32) + cv2.GaussianBlur(stamp, (0, 0), .4)[..., None] * line.other
     return np.where(mask[..., None] > 0, np.clip(np.round(again), 0, 255), crop).astype(np.uint8)
 

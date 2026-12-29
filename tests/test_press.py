@@ -265,3 +265,23 @@ def test_a_fax_enlarged_for_the_screen_keeps_its_steps(opened, scale, how, blur)
     if how == cv2.INTER_NEAREST:
         whole = after[:after.shape[0] // 3 * 3, :after.shape[1] // 3 * 3, 0]
         assert (whole == whole[1::3, 1::3].repeat(3, 0).repeat(3, 1)).mean() > .999
+
+
+@pytest.mark.parametrize("colour,quality", [((40, 70, 170), None), ((200, 40, 50), None), ((40, 70, 170), 85)])
+def test_a_stamp_runs_on_where_letters_were_removed(opened, colour, quality):
+    def rings(word):
+        sheet = page(36, lines=lines_with(word))
+        y, x = np.mgrid[0:sheet.base.shape[0], 0:sheet.base.shape[1]].astype(np.float32)
+        for size in (1, .72):
+            ring = np.abs(np.hypot((x - 300) / 130, (y - 140) / 64) - size) * 64
+            ink = np.clip(3 - ring, 0, 1)[..., None] * .85
+            sheet.base *= 1 - ink + ink * np.float32(colour) / 255
+        made = sheet.finish(.6, 1.5)
+        return Sample(compressed(made.image, quality), made.truth) if quality else made
+    ideal = rings("tavern").image
+    _, before, after = edited(opened, rings("market"), new="tavern")
+    tint = lambda m: cv2.blur(m[..., 0].astype(np.float32) - m[..., 2], (3, 3))
+    real, plain = tint(ideal), np.median(tint(ideal))
+    near = cv2.dilate((np.abs(real - plain) > 12).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    near &= (before != after).any(2)
+    assert np.abs(tint(after) - real)[near].sum() / np.abs(real - plain)[near].sum() < .225
