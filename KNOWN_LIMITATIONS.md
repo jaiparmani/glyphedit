@@ -36,7 +36,7 @@
 ## Speed
 - The browser version loads its engine on every visit, which takes some seconds even when everything is cached.
 - Matching later lines takes more processor time than before (median 0.6 s, was 0.3–0.5 s).
-- Replacing one word 18 times on one page takes about 10 s.
+- Replacing one word 18 times on one page takes about 25 s of processor time, and longer on a busy computer. It took about 10 s before the more natural printing was added.
 
 ## Development
 - `npm audit` reports problems in the test runner only, not in what is shipped.
