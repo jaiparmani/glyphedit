@@ -31,7 +31,7 @@ Repeat: open the card made by `scenes.guest()` in `showcase/scenes.py`, change `
 | 2 | Reading | The page picture waited for OCR to finish, up to 65 s, which looked like a hang | P1 | Fixed: shown in about 0.1 s |
 | 3 | Reading | Wide gaps in tables collapsed into one space | P1 | Fixed |
 | 4 | Reading | Misread text could not be corrected without editing the page | P1 | Fixed: kept apart from the page, and in the export record |
-| 5 | Reading | Only Latin letters are read in scans | P1 | **Open**, see limits |
+| 5 | Reading | Only Latin letters were read in scans | P1 | Hindi is read and edited. Other scripts are open, see limits |
 | 5a | Reading | The orientation step turned correct lines upside down, so “PARKING” became “AN”. This caused most reading errors on rough scans, and lost whole lines | P0 | Fixed: doubtful lines are read both ways round |
 | 5b | Reading | Lines of pages scanned sideways were listed in the wrong order | P2 | Fixed |
 | 6 | Reading | A confidence value exists per line, not per letter | P3 | Open; uncertain lines are marked |
