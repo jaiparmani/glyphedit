@@ -209,13 +209,12 @@ class Catalog:
     def _set(self, fonts, metrics):
         self.fonts, self.metrics = fonts, metrics
         self.by_id = {f.id: f for f in fonts}
-        self.usual = [f for f in fonts if f.family not in FOR_HINDI]
         self.row = {f.id: i for i, f in enumerate(fonts)}
         self.italic = np.array([f.italic for f in fonts])
 
     def offered(self, hindi=False):
         """Fonts to compare print with."""
-        return self.ensure().fonts if hindi else self.ensure().usual
+        return [f for f in self.ensure().fonts if hindi or f.family not in FOR_HINDI]
 
     def hindi(self):
         """An ordinary Devanagari font, for the usual widths and heights of letters."""

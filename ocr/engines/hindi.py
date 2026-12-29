@@ -123,7 +123,7 @@ def _gap(crop, x):
     columns = np.ptp(crop[:, a:b].astype(np.float32).mean(2), 0)
     if not len(columns):
         return int(np.clip(x, 0, w))
-    white = columns < columns.min() + .25 * np.ptp(columns)
+    white = columns <= columns.min() + .25 * np.ptp(columns)
     edges = np.flatnonzero(np.diff(np.r_[False, white, False].astype(int)))
     gaps = [(p, q) for p, q in zip(edges[::2], edges[1::2])]
     p, q = max(gaps, key=lambda g: (g[1] - g[0]) - .3 * abs((g[0] + g[1]) / 2 + a - x))

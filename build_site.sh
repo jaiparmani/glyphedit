@@ -27,7 +27,12 @@ wheel() {
 }
 wheel _site/engine pypdf
 wheel _site/engine python-multipart
-(cd _site/engine && printf '{"wheels":["%s","%s"]}\n' pypdf-*.whl python_multipart-*.whl > manifest.json)
+# HarfBuzz joins Hindi letters. Its wheel is made for the Python inside Pyodide.
+"$python" -m pip download --quiet --no-deps --only-binary=:all: --dest _site/engine \
+    --platform pyemscripten_2025_0_wasm32 --python-version 313 --implementation cp --abi abi3 \
+    "$(grep "^uharfbuzz==" requirements.txt)"
+(cd _site/engine && printf '{"wheels":["%s","%s","%s"]}\n' \
+    pypdf-*.whl python_multipart-*.whl uharfbuzz-*.whl > manifest.json)
 "$python" tools/build_pages.py _site/engine
 
 # Versioned addresses stop browsers mixing cached files from different builds.
