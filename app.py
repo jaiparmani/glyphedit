@@ -23,6 +23,7 @@ from ocr import journal, registry
 from ocr.api import install
 from ocr.catalog import DATA, catalog
 from ocr.documents import store
+from ocr.engines.onnx import give_back
 from service import LIMIT
 
 ROOT = Path(__file__).parent
@@ -199,6 +200,8 @@ async def _answer(request, call_next):
             detail="GlyphEdit could not finish that. Your saved edits are safe. Try again, and if it "
                    f"keeps happening report code {number}.", request_id=number), status_code=500)
     response.headers["X-Request-Id"] = number
+    if HOSTED and (request.method != "GET" or request.url.path.endswith("/typography")):
+        give_back()                            # These build large pictures, and small servers run out
     if request.url.path.startswith("/api/") or failure:
         # The route's pattern, so that no document id or text reaches the log.
         route = getattr(request.scope.get("route"), "path", "unknown")

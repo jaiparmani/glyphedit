@@ -1,4 +1,5 @@
 """Apply edits to a page: erase old ink, then place kept, reused and new words."""
+import os
 from collections import Counter
 from functools import cached_property
 from dataclasses import dataclass, field, replace
@@ -17,6 +18,7 @@ from .engines import fontmatch
 from .engines.render import advances, coverage, soften, warp
 from .interfaces import Finish, Match, Placed, Style
 
+HOSTED = os.environ.get("GLYPHEDIT_HOSTED") == "1"
 SPRITE = 3.0                                   # Sprite pixels per rectified pixel
 
 
@@ -846,6 +848,8 @@ def background(image, model, avoid):
         mask = _halos(image, mask, avoid, presses.study(image, avoid).jpeg)
         ys, xs = np.nonzero(mask)
         reach = int(max(40, 2 * model.style.size))   # Room to look for clean paper
+        if HOSTED:                             # Around a huge letter this would be most of the page
+            reach = min(reach, 160)
         a, b = max(0, xs.min() - reach), max(0, ys.min() - reach)
         c, d = min(image.shape[1], xs.max() + reach), min(image.shape[0], ys.max() + reach)
         there = slice(b, d), slice(a, c)

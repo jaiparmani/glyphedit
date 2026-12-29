@@ -3,6 +3,7 @@
 All wording is invented. Only bundled fonts are used, so results match on every computer.
 """
 from dataclasses import dataclass, field
+import os
 from functools import lru_cache
 from pathlib import Path
 
@@ -236,6 +237,6 @@ SAMPLES = {"clipping": ("Newspaper clipping", clipping), "poster": ("Event poste
            "magazine": ("Magazine page", magazine), "notice": ("Photographed notice", notice)}
 
 
-@lru_cache(8)
+@lru_cache(0 if os.environ.get("GLYPHEDIT_HOSTED") == "1" else 8)    # Up to 100 MB each
 def make(name):
     return (SAMPLES[name][1] if name in SAMPLES else {"sideways": sideways}[name])()

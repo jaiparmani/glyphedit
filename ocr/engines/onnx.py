@@ -204,7 +204,7 @@ class HindiReader:
             return done.value
 
 
-def _give_back():
+def give_back():
     """Return freed memory to the system. Linux otherwise keeps it, and small servers run out."""
     try:
         import ctypes
@@ -223,12 +223,12 @@ class OnnxEngine:
     def __init__(self):
         self._lock, self._sessions, self._characters = threading.Lock(), {}, None
 
-    def load(self, names=NAMES):
+    def load(self, names=("det",) if HOSTED else NAMES):
         """The models of these names. A small server keeps no others in memory."""
         with self._lock:
             if HOSTED and set(self._sessions) - set(names):
                 self._sessions.clear()         # Before the others are loaded
-                _give_back()
+                give_back()
             for name in names:
                 if name not in self._sessions:
                     import onnxruntime
@@ -239,7 +239,11 @@ class OnnxEngine:
             return dict(self._sessions)
 
     def _run(self, name, value):
-        group = NAMES if not HOSTED else ("det",) if name == "det" else NAMES[1:]
+        # Hindi joins the other recognisers only on pages that may need it.
+        group = NAMES
+        if HOSTED:
+            group = ("det",) if name == "det" else \
+                NAMES[1:] if name == "hindi" or "hindi" in self._sessions else ("ori", "rec")
         return self.load(group)[name].run(None, {"x": value})[0]
 
     def read(self, image):
@@ -250,6 +254,8 @@ class OnnxEngine:
                 name, value = work.send(answer)
             except StopIteration as done:
                 if HOSTED:
-                    _give_back()
+                    with self._lock:
+                        self._sessions.clear()  # Half of all the memory in use between pages
+                    give_back()
                 return done.value
             answer = self._run(name, value)
