@@ -219,6 +219,35 @@ def screenshot(picture):
     return shot
 
 
+def darkshot(picture):
+    """A dark web page, drawn exactly. Its photo has grain of its own and a yellow highlight."""
+    sheet = Sheet(520, 900, (22, 24, 30))
+    text(sheet, 30, 40, 3, 22, 34, (236, 238, 242))
+    shown = fit(picture, 460, 340).astype(np.float32)
+    cv2.circle(shown, (330, 90), 34, (255, 226, 150), -1, cv2.LINE_AA)
+    shown += cv2.GaussianBlur(np.random.default_rng(3).normal(0, 6, shown.shape), (0, 0), .8)
+    sheet.base[190:530, 30:490] = np.clip(shown, 0, 255)
+    text(sheet, 30, 580, 4, 22, 34, (200, 204, 212), start=2)
+    shot = sheet.finish(0, 0, 1)
+    shot.where = box(30, 190, 460, 340)
+    return shot
+
+
+def terrace(picture):
+    """A picture with evenly repeated fine windows, printed without dots and scanned a little crooked."""
+    sheet = Sheet(1000, 800, (250, 248, 244))
+    shown = fit(picture, 640, 420).astype(np.float32)
+    y, x = np.mgrid[:420, :640]
+    shown *= (1 - .02 * (np.cos(2 * np.pi * x / 4.6) + np.cos(2 * np.pi * y / 4.6)))[..., None]
+    sheet.base[120:540, 90:730] = np.clip(shown, 0, 250)
+    text(sheet, 90, 620, 3, 24, 38)
+    shot = sheet.finish(.6, 2, 29)
+    shot.where = box(90, 120, 640, 420)
+    shot = crooked(shot, 1.7)
+    shot.image = jpeg(shot.image, 80)
+    return shot
+
+
 def card(picture):
     """A club card with a drawn portrait: rounded corners, a white rim and a small format."""
     sheet = Sheet(900, 560, (222, 232, 226))
@@ -303,6 +332,7 @@ SCENES = dict(newspaper=newspaper, magazine=magazine, matte=matte, poster=poster
               screenshot=screenshot, card=card, tiny=tiny, huge=huge, report=report, copied=copied,
               coarse=lambda p: newspaper(p, 8.4, 45), fine=lambda p: newspaper(p, 3.4, 45, .6),
               moon=blocky, backdrop=matte, night=copied, nightnews=newspaper, neutral=neutral,
+              darkshot=darkshot, terrace=terrace,
               veryfine=lambda p: newspaper(p, 2.5, 45, .8, (.22, .92)))
 
 
