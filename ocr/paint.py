@@ -13,6 +13,7 @@ from . import press as presses
 from . import registry
 from . import shaping
 from . import typography as typo
+from .camera import Jpeg
 from .catalog import CHAR_INDEX, catalog
 from .engines import fontmatch
 from .engines.render import advances, coverage, soften, warp
@@ -495,7 +496,10 @@ def _letters(image, quad, word, base, font, style, ratio, line, sag, finish, col
         own = np.isin(labels, members).astype(np.uint8)
         near = cv2.dilate(own, np.ones((7, 7), np.uint8)) > 0
         others = (labels > 0) & (own == 0)
-        ink = np.where(near & ~others, alpha, 0).astype(np.float32)
+        # Soft edges of the letters on either side would become specks beside this one.
+        beside = (cv2.dilate(others.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0) & \
+            (cv2.dilate(own, np.ones((3, 3), np.uint8)) == 0)
+        ink = np.where(near & ~others & ~beside, alpha, 0).astype(np.float32)
         rows = np.flatnonzero(own.any(1))
         x0, x1 = max(0, a - 3), min(ink.shape[1], b + 3)
         y0, y1 = max(0, rows[0] - 3), min(ink.shape[0], rows[-1] + 4)
@@ -664,17 +668,25 @@ def _bearings(left, right, a_font, b_font, a_style, b_style):
         _edges(right, b_font)[0] * b_style.size * b_style.stretch
 
 
+def _is_drawn(token, end):
+    """Whether the letter at one end of a word (0 or -1) is drawn from the font, not taken from print."""
+    return token.kept is None and not (token.glyphs and isinstance(token.glyphs[end][0], Glyph))
+
+
 class _Spacer:
     """Gaps between words. Printed gaps are kept, also wide ones that act as tabs."""
 
     def __init__(self, model, style, font, renderer):
         self.model, self.scale = model, style.size / model.style.size
         auto = model.style
-        self.next, seen = {}, []
+        self.next, self.line, seen = {}, {}, []
         for row in model.rows:
+            start = len(seen)
             for a, b in zip(row.words, row.words[1:]):
                 self.next[id(a)] = b
                 seen.append(b.x0 - a.x1 - _bearings(a.text, b.text, a.face, b.face, auto, auto))
+            if len(seen) - start > 3:          # Lines set to full width have gaps of their own
+                self.line.update({id(a): float(np.median(seen[start:])) for a in row.words})
         natural = renderer.advance(" ", auto, model.matches[0].font) + \
             2 * auto.letter_spacing * auto.stretch
         close = [g for g in seen if g < max(2.2 * natural, .9 * auto.size)]
@@ -685,8 +697,13 @@ class _Spacer:
         self.true = float(np.clip(np.median([
             (w.x1 - w.x0) / max(1e-3, _extent(w.text, w.face, auto))
             for r in model.rows for w in r.words]), .85, 1.15))
+        # The edge of printed ink is found a little inside its soft outline, so printed gaps come out
+        # wider than the font's own. A drawn word has no such edge: its side of a gap is that much less.
+        # A larger difference is how the text was set, not how it was measured.
+        plain = max(natural, renderer.advance(" ", auto, model.matches[0].font))
+        self.inside = usual - plain if 0 < usual - plain < .08 * auto.size else 0.0
         self.usual = usual * self.scale if spaced and (
-            font.family == model.matches[0].font.family) else own
+            font.family == model.matches[0].font.family) else own + self.inside * self.scale
         self.limit = max(2.2 * usual, .9 * auto.size)
 
     def _printed(self, a, b):
@@ -705,6 +722,11 @@ class _Spacer:
                 extra = word.x1 - word.x0 - _extent(word.text, word.face, auto) * self.true
                 if token.kept is None and extra > .06 * auto.size:
                     return gap + min(missing, extra)
+        # The thin end of a letter may be lost in the paper, which makes a gap look wide. It must not
+        # stay wide when another word comes there.
+        usual = self.line.get(id(a.source), self.common)
+        if (a.kept is None or b.kept is None) and 0 < gap - usual < .15 * auto.size:
+            return usual
         return gap
 
     def tab(self, a, b):
@@ -716,6 +738,7 @@ class _Spacer:
         gap = self._printed(a, b)
         gap = self.usual if gap is None or gap > self.limit else gap * self.scale
         edge = _bearings(a.text, b.text, a.font, b.font, a.style, b.style)
+        edge -= .5 * self.inside * self.scale * (_is_drawn(a, -1) + _is_drawn(b, 0))
         return max(.08 * min(a.style.size, b.style.size), gap + edge)
 
 
@@ -841,11 +864,50 @@ def erase_mask(model, rows_words, shape):
     return mask
 
 
+def _crumbs(image, mask, avoid, model):
+    """Add to an erased area what is left of its letters: hairlines, serifs and broken bits.
+
+    The measured ink leaves out whatever is too faint or too small to be a letter. Beside a letter
+    that is gone it would stay as a speck. Larger things, such as rules, are not touched.
+    """
+    if not mask.any() or any(r.line.other is not None for r in model.rows):
+        return mask
+    ys, xs = np.nonzero(mask)
+    size = model.style.size
+    reach = int(np.clip(.12 * size, 3, 9))
+    x0, y0 = max(0, xs.min() - 3 * reach), max(0, ys.min() - 3 * reach)
+    there = slice(y0, ys.max() + 3 * reach + 1), slice(x0, xs.max() + 3 * reach + 1)
+    inside, clear = _own(mask[there], avoid[there])
+    clear &= ~inside
+    near = (cv2.dilate(mask[there], np.ones((2 * reach + 1,) * 2, np.uint8)) > 0) & clear
+    if clear.sum() < 50:
+        return mask
+    pixels = image[there].astype(np.float32)
+    weight = clear.astype(np.float32)
+    soft = lambda m: cv2.GaussianBlur(m, (0, 0), max(3.0, .3 * size))
+    paper = soft(pixels * weight[..., None]) / np.maximum(soft(weight), 1e-3)[..., None]
+    axis = model.ink - np.median(pixels[clear], 0)
+    ink = np.where(clear, ((pixels - paper) @ axis) / max(float(axis @ axis), 400), 0).astype(np.float32)
+    grain = 1.4826 * float(np.median(np.abs(ink[clear])))
+    count, names, boxes, _ = cv2.connectedComponentsWithStats((ink > max(.03, 1.8 * grain)).astype(np.uint8))
+    peak, beyond = np.zeros(count), np.zeros(count, bool)
+    np.maximum.at(peak, names.ravel(), ink.ravel())
+    beyond[np.unique(names[clear & ~near])] = True
+    small = (boxes[:, 2] < .6 * size) & (boxes[:, 3] < .6 * size)
+    crumbs = small & ~beyond & (peak > max(.06, 4 * grain))
+    crumbs[0] = False
+    if not crumbs.any():
+        return mask
+    out = mask.copy()
+    out[there][(cv2.dilate(crumbs[names].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0) & clear] = 255
+    return out
+
+
 def background(image, model, avoid):
     """The region with all its text removed, computed once. Returns (pixels, x, y)."""
     if model.paper is None:
         mask = erase_mask(model, {i: None for i in range(len(model.rows))}, image.shape)
-        mask = _halos(image, mask, avoid, presses.study(image, avoid).jpeg)
+        mask = _halos(image, _crumbs(image, mask, avoid, model), avoid, presses.study(image, avoid).jpeg)
         ys, xs = np.nonzero(mask)
         reach = int(max(40, 2 * model.style.size))   # Room to look for clean paper
         if HOSTED:                             # Around a huge letter this would be most of the page
@@ -860,6 +922,53 @@ def background(image, model, avoid):
             filled = registry.get("inpaint").fill(image[there], mask[there], avoid[there])
         model.paper = (filled, int(a), int(b))
     return model.paper
+
+
+def _continued(level, hidden):
+    """Fill the hidden pixels of a drawing by running its strokes on across them.
+
+    Each stroke keeps its direction: a pixel takes what is seen along that direction before and
+    behind the gap, more from the nearer side.
+    """
+    ys, xs = np.nonzero(hidden)
+    if not len(ys) or not level.any():
+        return level
+    seen = (~hidden).astype(np.float32)
+    thick = float(cv2.distanceTransform(hidden.astype(np.uint8), cv2.DIST_L2, 3).max())
+    soft = cv2.GaussianBlur(level * seen, (0, 0), 1.5) / (cv2.GaussianBlur(seen, (0, 0), 1.5) + .02)
+    gx, gy = (cv2.Sobel(soft, cv2.CV_32F, a, b) * cv2.erode(seen, np.ones((3, 3))) for a, b in ((1, 0), (0, 1)))
+    wide = lambda m: cv2.GaussianBlur(m, (0, 0), thick + 2)[ys, xs]
+    xx, yy, xy = wide(gx * gx), wide(gy * gy), wide(gx * gy)
+    along = .5 * np.arctan2(2 * xy, xx - yy) + np.pi / 2
+    reach = int(6 * thick + 8)
+    out = level.copy()
+    sure, value = np.full(len(ys), 1e-9, np.float32), np.zeros(len(ys), np.float32)
+    for turn in np.radians((0, -12, 12, -24, 24)):
+        sides = []
+        for way in (1, -1):
+            dx, dy = way * np.cos(along + turn), way * np.sin(along + turn)
+            far, found = np.full(len(ys), 1e3, np.float32), np.zeros(len(ys), np.float32)
+            open_ = np.arange(len(ys))
+            for t in range(1, reach + 1):
+                x, y = (np.float32(p[open_] + t * d[open_])[None] for p, d in ((xs, dx), (ys, dy)))
+                take = lambda m: cv2.remap(m, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)[0]
+                clear = take(seen) > .95
+                far[open_[clear]], found[open_[clear]] = t, take(level)[clear]
+                open_ = open_[~clear]
+                if not len(open_):
+                    break
+            sides.append((far, found))
+        (d1, v1), (d2, v2) = sides
+        # A stroke looks the same on both sides, and the straight way across is the likely one.
+        cost = np.abs(v1 - v2) * 40 + (d1 + d2) + 10 * abs(turn)
+        weight = np.exp(-cost / 3)
+        sure, value = sure + weight, value + weight * (v1 * d2 + v2 * d1) / (d1 + d2)
+    # Averages are paler than the stroke in its middle and too strong beside it.
+    full = float(np.percentile(level[level > .3 * level.max()], 70))
+    out[ys, xs] = np.clip((value / sure / full - .5) * 1.5 + .5, 0, 1) * full
+    n, label, stats, _ = cv2.connectedComponentsWithStats((out > .05).astype(np.uint8), connectivity=8)
+    out[(stats[:, 4] < 6)[label]] = 0
+    return out
 
 
 def _under(crop, model, lines, mask, avoid, corner):
@@ -880,12 +989,8 @@ def _under(crop, model, lines, mask, avoid, corner):
         washed = (core == 0) & (marks > 0)
         stamp = np.where(washed, np.clip(dark / own, 0, 1.1), stamp)
         text = np.where(washed, 0, text)
-    hidden = ((text > .3) & (mask > 0)).astype(np.uint8)
-    seen = np.where((stamp > .12) & (hidden == 0), stamp, 0)
-    reach = 2 * int(cv2.distanceTransform(hidden, cv2.DIST_L2, 3).max() + 2.5) + 1
-    joined = cv2.morphologyEx(seen, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (reach, reach)))
-    guess = cv2.inpaint((seen * 255).astype(np.uint8), hidden, 4, cv2.INPAINT_TELEA).astype(np.float32) / 255
-    stamp = np.where(hidden > 0, np.maximum(joined, guess), seen).astype(np.float32)
+    hidden = (text > .15) & (mask > 0)
+    stamp = _continued(np.where((stamp > .12) & ~hidden, stamp, 0).astype(np.float32), hidden)
     again = clean.astype(np.float32) + cv2.GaussianBlur(stamp, (0, 0), .4)[..., None] * line.other
     return np.where(mask[..., None] > 0, np.clip(np.round(again), 0, 255), crop).astype(np.uint8)
 
@@ -903,8 +1008,12 @@ def _upright(quad, sag):
     return not sag and np.abs(quad - quad[0] - geo.rect(*geo.size(quad))).max() < .35
 
 
-def _rest(crop, alpha, ink, light=0.0):
-    """What is left of printed letters after paper and flat ink: grain, blotches, halos, colour bleed."""
+def _rest(crop, alpha, ink, light=0.0, usual_paper=None):
+    """What is left of printed letters after paper and flat ink: grain, blotches, halos, colour bleed.
+
+    With `light`, the light of this place is taken out of the ink. A whole word keeps what else makes
+    it darker or paler than others, for which `usual_paper` is needed; single letters are evened out.
+    """
     crop = crop.astype(np.float32)
     clear = (cv2.dilate((alpha > .3).astype(np.uint8), np.ones((17, 17), np.uint8)) == 0).astype(np.float32)
     if clear.mean() < .03:
@@ -913,6 +1022,9 @@ def _rest(crop, alpha, ink, light=0.0):
     weight = cv2.GaussianBlur(clear, (0, 0), sigma) + 1e-4
     usual = np.median(crop[clear > 0], 0) if clear.any() else crop.reshape(-1, 3).max(0)
     paper = (cv2.GaussianBlur(crop * clear[..., None], (0, 0), sigma) + 1e-4 * usual) / weight[..., None]
+    if light and usual_paper is not None:
+        lit = np.clip(((paper @ LUMA + 4) / (usual_paper @ LUMA + 4)) ** light, .25, 2.5)
+        return crop - paper * (1 - alpha[..., None]) - ink * (lit * alpha)[..., None]
     rest = crop - paper * (1 - alpha[..., None]) - ink * alpha[..., None]
     if light:                                  # The light here is not the light where it will go
         wide = lambda m: cv2.GaussianBlur(m, (0, 0), sigma)
@@ -930,7 +1042,7 @@ def _within(rest, own, others=None):
     return np.dstack([rest * soft[..., None], soft]).astype(np.float32)
 
 
-def _sprite(image, model, word):
+def _sprite(image, model, word, usual=None):
     pad = 2
     line = model.rows[word.row].line
     crop = _cut(image, model.quad, word, pad, SPRITE, model.sag)
@@ -938,7 +1050,7 @@ def _sprite(image, model, word):
     solid = alpha > .35
     if model.press is not None and model.press.rough:   # Streaks of wood can be as light as the paint
         solid &= typo.clean(alpha, pad * SPRITE, alpha.shape[0] - 2 * pad * SPRITE)[1]
-    rest = _within(_rest(crop, alpha, _rgb(model.style.color), model.light) * (line.other is None), solid)
+    rest = _within(_rest(crop, alpha, _rgb(model.style.color), model.light, usual) * (line.other is None), solid)
     # Keep faint paper texture around the word out of the sprite.
     size = int(2 * SPRITE) | 1
     near = cv2.dilate(solid.astype(np.uint8), np.ones((size, size), np.uint8)) > 0
@@ -1002,7 +1114,7 @@ def paint(image, model, text, quad, style, avoid, onto=None, changes=None, holes
 
     if texture := any(t.style.texture for t in tokens):
         press = printing(image, model, avoid)
-        mask = _halos(image, mask, avoid, press.camera.jpeg)
+        mask = _halos(image, _crumbs(image, mask, avoid, model), avoid, press.camera.jpeg)
     # Screenshots and faxes have the same pixels in every copy of a letter. Moving by whole pixels
     # keeps them, and keeps the grain of a word that only moves along.
     upright = _upright(quad, model.sag) and still
@@ -1022,7 +1134,8 @@ def paint(image, model, text, quad, style, avoid, onto=None, changes=None, holes
             reused += len(t.text)
             if id(t.kept) in fixed:
                 continue
-            alpha, rest, pad = _sprite(image, model, t.kept)
+            alpha, rest, pad = _sprite(image, model, t.kept,
+                                       _usual_paper(model, avoid, image) if t.style.texture else None)
             x, y = t.x, level(t) + t.kept.top - model.rows[t.kept.row].baseline
             if upright:
                 x = t.kept.x0 + round(x - t.kept.x0)
@@ -1124,7 +1237,10 @@ def paint(image, model, text, quad, style, avoid, onto=None, changes=None, holes
         if drawn:
             ink = press.worn(ink, (x0, y0))
             new |= cv2.dilate(ink, np.ones((3, 3), np.uint8)) > .02
-        if press.smear is not None:
+            if press.cells:
+                ink = presses.enlarge(ink, press.cells, press.ragged, x0, y0)
+                new |= ink > .02
+        if drawn and (press.smear is not None or press.cells):
             colour = press.tones[0]
         patch = _lay(patch, ink, colour, press, (x0, y0), shade, rest)
         touched |= np.abs(ink) > .01
@@ -1176,18 +1292,18 @@ def _lay(patch, ink, colour, press, seed, shade=None, rest=None):
 TOP_UP = .45                                   # Share of the grain that moving letters smooths away
 
 
-def _blocks(mask, x, y, jpeg):
+def _blocks(mask, x, y, jpeg, n=8):
     """Grow a mask to whole blocks of the compression grid. Its corner is at page position (x, y)."""
-    top, left = (y - jpeg.y) % 8, (x - jpeg.x) % 8
+    top, left = (y - jpeg.y) % n, (x - jpeg.x) % n
     h, w = mask.shape
-    full = np.pad(mask, ((top, -(top + h) % 8), (left, -(left + w) % 8)))
-    full = full.reshape(full.shape[0] // 8, 8, -1, 8).any((1, 3)).repeat(8, 0).repeat(8, 1)
+    full = np.pad(mask, ((top, -(top + h) % n), (left, -(left + w) % n)))
+    full = full.reshape(full.shape[0] // n, n, -1, n).any((1, 3)).repeat(n, 0).repeat(n, 1)
     return full[top:top+h, left:left+w]
 
 
 def _finish(before, patch, touched, other, press, x, y, new=True):
     """The last steps of the page's making: two tones, or compression."""
-    if press.tones:
+    if press.tones and (not press.cells or press.cells[4:6] == ("nearest", 0)):
         dark, light = press.tones
         level = ((patch - dark) @ (light - dark)) / ((light - dark) @ (light - dark))
         rng = np.random.default_rng((x, y))
@@ -1195,23 +1311,36 @@ def _finish(before, patch, touched, other, press, x, y, new=True):
         if press.smear is not None:            # Only new ink needs it: the rest comes from the page
             level = 1 - presses.copy(1 - level, press.ragged, press.smear, (x, y))[..., None]
             return np.where((touched & new)[..., None], dark * (1 - level) + light * level, patch)
-        level = level + rough / max(rough.std(), 1e-6) * press.ragged * new
+        if not press.cells:
+            level = level + rough / max(rough.std(), 1e-6) * press.ragged * new * presses.edges(1 - level)
         return np.where(touched[..., None], np.where(level[..., None] > .5, light, dark), patch)
     if press.camera.jpeg:
         made = press.camera.jpeg.apply(patch, x, y)
         blocks = _blocks(touched, x, y, press.camera.jpeg) & ~other
+        if press.camera.noise is None:         # Flat paper comes out as flat as it went in
+            busy = np.abs(patch - cv2.blur(patch, (3, 3))).max(2) > .3
+            blocks &= _blocks(busy, x, y, press.camera.jpeg, 16 if press.camera.jpeg.halved else 8)
         return np.where(blocks[..., None], made, patch)
     return patch
 
 
+def _own(mask, avoid):
+    """What is erased, and where there is no other print. `avoid` is drawn a little wider than the
+    mask, so the rim that it adds around erased letters is not other print."""
+    return mask > 0, (avoid == 0) | (cv2.dilate(mask, np.ones((5, 5), np.uint8)) > 0)
+
+
 def _halos(image, mask, avoid, jpeg):
     """Grow an erased area over the marks that compression left around the old letters."""
-    if not jpeg or not mask.any():
+    if not mask.any():
         return mask
+    flat = _stains(image, mask, avoid, jpeg)
+    if flat is not None or not jpeg:
+        return mask if flat is None else flat
     ys, xs = np.nonzero(mask)
     x0, y0 = max(0, xs.min() - 8), max(0, ys.min() - 8)
     there = slice(y0, ys.max() + 9), slice(x0, xs.max() + 9)
-    inside, clear = mask[there] > 0, avoid[there] == 0
+    inside, clear = _own(mask[there], avoid[there])
     ring = _blocks(inside, x0, y0, jpeg) & ~inside & clear
     luma = image[there].astype(np.float32) @ LUMA
     rough = np.abs(luma - cv2.GaussianBlur(luma, (0, 0), 1.2))
@@ -1221,6 +1350,43 @@ def _halos(image, mask, avoid, jpeg):
     marks = cv2.dilate((ring & (rough > 3 * usual + 1.5)).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     out = mask.copy()
     out[there][marks & ring] = 255
+    return out
+
+
+def _stains(image, mask, avoid, jpeg):
+    """The erased area plus whole blocks of the compression, on paper of one flat colour.
+
+    There even the faintest marks show, and nothing is lost by clearing all of them. Returns None
+    for any other page. Without `jpeg` the page may still be a compressed one whose tables could
+    not be told: its marks give it away.
+    """
+    ys, xs = np.nonzero(mask)
+    x0, y0 = max(0, xs.min() - 64), max(0, ys.min() - 64)
+    there = slice(y0, ys.max() + 65), slice(x0, xs.max() + 65)
+    inside, clear = _own(mask[there], avoid[there])
+    grid = jpeg or Jpeg(75, True)
+    cell = 16 if grid.halved else 8
+    pixels = image[there].astype(np.float32)
+    calm = ~_blocks(inside | ~clear, x0, y0, grid, cell)
+    if calm.sum() < 200:
+        return None
+    paper = np.median(pixels[calm][::1 + int(calm.sum()) // 20000], 0)
+    away = np.abs(pixels - paper).max(2)
+    if (away[calm] < 1.5).mean() < .9:
+        return None
+    ring = _blocks(inside, x0, y0, grid, cell)
+    if grid.halved:                            # Enlarged colour runs one pixel into the next block
+        ring = cv2.dilate(ring.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    ring &= ~inside & clear
+    contrast = float(np.percentile(away[inside], 90))
+    if jpeg is None:                           # A clean page has nothing faint beside its letters
+        faint = (away > .5) & (away < .25 * contrast)
+        if faint[ring].mean() < max(.04, 4 * faint[calm].mean()):
+            return None
+    # Rules, icons and other things that belong to the page keep the marks around them.
+    own = _blocks(clear & ~inside & (away > max(.3 * contrast, 12)), x0, y0, grid)
+    out = mask.copy()
+    out[there][ring & ~own] = 255
     return out
 
 
@@ -1244,7 +1410,13 @@ def printing(image, model, avoid):
     view = image[whole[1]:whole[3], whole[0]:whole[2]]
     press.tones = presses.two_tones(view)
     copied, specks = presses.photocopy(view) if not press.tones and not press.camera.jpeg else (False, False)
-    noise = press.camera.noise
+    noise, pair = press.camera.noise, None
+    if noise is None and (pair := presses.tones(view)) and (pair[1] - pair[0]) @ LUMA > 70:
+        if not press.tones and not press.camera.jpeg and not copied:   # The same in grey and light grey
+            way = (pair[0] - pair[1]) / ((pair[0] - pair[1]) @ (pair[0] - pair[1]))
+            copied = presses.smoothed(np.clip((view - pair[1]) @ way, 0, 1.2).astype(np.float32))
+        press.cells = presses.enlarged(image, whole, *pair)
+        copied = copied and not press.cells
     trials, total = [], np.zeros(3)
     for word in words:
         row = model.rows[word.row]
@@ -1274,6 +1446,24 @@ def printing(image, model, avoid):
         trials.append((dark, sharp, seen, paper, own, x0, y0, soft, way, shade))
     if not trials or max(t[1].max() for t in trials) < .1:
         return press
+    thick = max(1.0, _stroke(model.rows[0].line) * model.rows[0].k)
+    if press.cells:
+        dark, light = press.tones = pair
+        way, step = (dark - light) / ((dark - light) @ (dark - light)), np.sqrt(press.cells[0] * press.cells[2])
+        sx, ox, sy, oy = press.cells[:4]
+        printed = [presses._cells(np.where(t[4], (t[2] - light) @ way, 0), sx, sy, ox, oy, t[5], t[6]) for t in trials]
+        blur, gain, press.ragged = presses.ragged(
+            printed, [presses.shrink(t[1], press.cells, t[5], t[6]) for t in trials],
+            max(1.0, thick / step), (0, .3, .5, .8), (.8, .9, 1.0, 1.1, 1.25, 1.4, 1.6))
+        press.blur, press.halo = ((blur * sx) ** 2, 0.0, (blur * sy) ** 2), 0.0
+        goal = sum(float(p.sum()) for p in printed)
+
+        def missing(gain):
+            press.gain = gain
+            return abs(goal - sum(presses.coarse(press.shape(t[1]), press.cells, press.ragged, t[5], t[6]).sum()
+                                  for t in trials))
+        press.gain = float(min(gain * np.arange(.8, 1.41, .05), key=missing))
+        return press
     grain = float(np.interp(usual @ LUMA, noise.level, noise.strength)) / np.sqrt(size) if noise else 0.0
     if not press.tones:
         found = presses.fit_optics([t[:2] for t in trials], grain, noise.spectrum if noise else None)
@@ -1290,39 +1480,61 @@ def printing(image, model, avoid):
     if not press.camera.noise and max(press.blur) < .12 and not press.tones and not copied:
         press.halo = 0.0                       # A screenshot: nothing was lost and nothing added
     elif not copied:
-        press.wear = presses.wear([(t[0], press.shape(t[1])) for t in trials])
-    if press.tones or copied:
-        dark, light = press.tones or (np.zeros(3, np.float32), np.full(3, 255, np.float32))
+        press.wear = presses.wear([(t[0], press.shape(t[1])) for t in trials],
+                                  float(np.sqrt((press.blur[0] + press.blur[2]) / 2)))
+
+    def photocopied(always=False):
+        """Fit a page driven to black and white. False if its letters are as smooth as drawn ones."""
+        dark, light = press.tones or pair or (np.zeros(3, np.float32), np.full(3, 255, np.float32))
         printed = [((((t[2] - light) @ (dark - light)) > .5 * ((dark - light) @ (dark - light))) & t[4])
                    .astype(np.float32) for t in trials]
-        blur, gain, rough = presses.ragged(printed, [press.worn(t[1], (t[5], t[6])) for t in trials],
-                                           max(1.0, _stroke(model.rows[0].line) * model.rows[0].k))
-        if press.tones or specks or rough >= .1:         # A clean black and white page has smooth outlines
-            press.gain, press.ragged = gain, rough
-            press.blur, press.halo = (blur ** 2, 0.0, blur ** 2), 0.0
-            if copied:
-                press.tones, press.ragged = (dark, light), max(rough, .1)
-                greys = lambda m: ((m > .15) & (m < .85)).sum() / max((m > .15).sum(), 1)
-                goal = greys(np.concatenate([1 - (t[2][t[4]] @ LUMA) / 255 for t in trials]))
-                press.smear = min((.4, .55, .7, .9), key=lambda s: abs(goal - greys(np.concatenate(
-                    [presses.copy(press.shape(t[1]), press.ragged, s, 4).ravel() for t in trials]))))
-                goal = sum(((255 - t[2] @ LUMA) / 255)[t[4]].sum() for t in trials)
+        blur, gain, rough = presses.ragged(printed, [press.worn(t[1], (t[5], t[6])) for t in trials], thick)
+        if not press.tones and not specks and rough < .1 and not always:
+            return False                       # A clean black and white page has smooth outlines
+        press.gain, press.ragged = gain, rough
+        press.blur, press.halo = (blur ** 2, 0.0, blur ** 2), 0.0
+        if copied:
+            press.tones, press.ragged = (dark, light), rough if always else max(rough, .1)
+            greys = lambda m: ((m > .15) & (m < .85)).sum() / max((m > .15).sum(), 1)
+            level = lambda m: ((m - light) @ (dark - light)) / ((dark - light) @ (dark - light))
+            goal = greys(np.concatenate([level(t[2][t[4]]) for t in trials]))
+            press.smear = min((.4, .55, .7, .9), key=lambda s: abs(goal - greys(np.concatenate(
+                [presses.copy(press.shape(t[1]), press.ragged, s, 4).ravel() for t in trials]))))
+            goal = sum(level(t[2])[t[4]].sum() for t in trials)
 
-                def lack(gain):
-                    press.gain = gain
-                    return abs(goal - sum(presses.copy(press.shape(t[1]), press.ragged, press.smear, 4).sum()
-                                          for t in trials))
-                press.gain = min(gain * np.arange(.8, 1.31, .05), key=lack)
-            return press
-    drawn = [press.shape(t[1]) for t in trials]
+            def lack(gain):
+                press.gain = gain
+                return abs(goal - sum(presses.copy(press.shape(t[1]), press.ragged, press.smear, 4).sum()
+                                      for t in trials))
+            press.gain = min(gain * np.arange(.8, 1.31, .05), key=lack)
+        return True
+
+    if (press.tones or copied) and photocopied():
+        return press
+    shape = lambda t: press.worn(press.shape(t[1]), (t[5], t[6]))    # The gaps are part of what is seen
+    drawn = [shape(t) for t in trials]
     seen = np.concatenate([t[0][t[4]] for t in trials])
     made = np.concatenate([d.ravel() for d in drawn])
     mass = float(seen.sum()) / max(float(made.sum()), 1e-3)
     square = max(float((seen ** 2).sum()) - len(seen) * grain ** 2, 1e-3) / max(float((made ** 2).sum()), 1e-3)
     press.strength = float(np.clip(square / max(mass, .1), .9, 1.35))
     press.gain = float(np.clip(mass / press.strength, .88, 1.15))
-    made = sum(float(press.shape(t[1]).sum()) for t in trials)
+    made = sum(float(shape(t).sum()) for t in trials)
     press.strength = float(np.clip(seen.sum() / max(made, 1e-3), .9, 1.35))
+
+    def top(shapes):                           # Without most of the noise
+        soft = np.concatenate([cv2.GaussianBlur(np.float32(m), (0, 0), .8).ravel() for m in shapes])
+        return float(np.percentile(soft[soft > .3], 80)) if (soft > .3).any() else 1.0
+    if copied and press.strength > 1.2 and not press.exact and photocopied(True):
+        press.strength = 1.0                   # Thin parts were lost and thick ones grew
+        return press
+    if not press.exact:
+        # The middle of a stroke must be as dark as in print. Equal totals alone make new letters
+        # a little too dark and too thin.
+        press.strength *= float(np.clip(top([t[0] for t in trials]) / max(
+            top([shape(t) for t in trials]) * press.strength, 1e-3), .88, 1.03))
+        made = sum(float(shape(t).sum()) for t in trials) * press.strength
+        press.gain = float(np.clip(press.gain * seen.sum() / max(made, 1e-3), .88, 1.15))
     thick = _stroke(model.rows[0].line) * model.rows[0].k
     if press.camera.jpeg and total @ axis > 0 and thick < 6:    # Thick strokes show their colour
         # Halved colour bleeds out of thin strokes. All of it together still tells the ink's colour.
@@ -1345,7 +1557,7 @@ def printing(image, model, avoid):
     def proof():
         out, colour = [], usual * (1 - press.strength) + press.colour * press.strength
         for _, sharp, seen, paper, _, x, y, _, _, shade in trials:
-            shape = press.shape(sharp)
+            shape = press.worn(press.shape(sharp), (x, y))
             laid = _lay(paper, shape, colour, press, (x, y), shade)
             made = _finish(paper, laid, np.abs(shape) > .01, np.zeros(shape.shape, bool), press, x, y)
             out.append(np.clip(np.round(made), 0, 255))

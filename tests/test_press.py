@@ -121,3 +121,167 @@ def test_only_real_wear_is_copied():
     assert press.wear([(np.roll(w, 3, 1) * .9, cv2.GaussianBlur(w, (0, 0), .6)) for w in words])[0] == 0
     worn = [w * press.holes(w.shape, .12, 2.2, (i,)) for i, w in enumerate(words)]
     assert .05 < press.wear(list(zip(worn, words)))[0] < .2
+
+
+def compressed(image, quality):
+    return cv2.imdecode(cv2.imencode(".jpg", image[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, quality])[1], 1)[..., ::-1].copy()
+
+
+SCREEN, POSTER = "opensans/OpenSans[wdth,wght].ttf", "anton/Anton-Regular.ttf"
+
+
+@pytest.mark.parametrize("size,ink,paper,font,quality", [
+    (20, (200, 204, 212), (30, 32, 38), SCREEN, 70), (20, (30, 30, 32), (255, 255, 255), SCREEN, 75),
+    (40, (250, 240, 226), (196, 34, 38), POSTER, 50), (40, (250, 240, 226), (196, 34, 38), POSTER, 85)])
+def test_no_compression_marks_stay_where_a_longer_word_was(opened, size, ink, paper, font, quality):
+    make = lambda word: page(size, ink, paper, lines_with(word), font)
+    image = lambda sheet: Sample(compressed(np.round(sheet.base).clip(0, 255).astype(np.uint8), quality), sheet.truth)
+    ideal = image(make("inn")).image
+    _, before, after = edited(opened, image(make("market")), new="inn")
+    clean = np.median(ideal.reshape(-1, 3), 0)
+    inked = lambda m, reach: cv2.dilate((np.abs(m - clean).max(2) > 40).astype(np.uint8), np.ones((reach,) * 2, np.uint8)) > 0
+    left = inked(before, 25) & ~inked(ideal, 41) & ~inked(after, 41)
+    assert left.sum() > 300
+    assert (np.abs(after[left] - clean).max(1) > 1).mean() < .005
+
+
+def photographed(sheet, corners, size, blur=.5, grain=4, shade=.15, quality=80):
+    """A page seen by a camera: a little turned, shaded to the right, soft, grainy and compressed."""
+    from ocr import geometry
+    h, w = sheet.base.shape[:2]
+    m = cv2.getPerspectiveTransform(np.float32([[0, 0], [w, 0], [w, h], [0, h]]), np.float32(corners))
+    out = cv2.warpPerspective(np.uint8(np.clip(sheet.base, 0, 255)), m, size, flags=cv2.INTER_AREA,
+                              borderValue=(92, 74, 58)).astype(np.float32)
+    y, x = np.mgrid[0:size[1], 0:size[0]].astype(np.float32)
+    out = cv2.GaussianBlur(out, (0, 0), blur) * (1 - shade * x / size[0] - .5 * shade * y / size[1])[..., None]
+    rng = np.random.default_rng(3)
+    noise = rng.normal(size=(*out.shape[:2], 1)) + .3 * rng.normal(size=out.shape)
+    noise = cv2.GaussianBlur(noise.astype(np.float32), (0, 0), .6)
+    for t in sheet.truth:
+        t.quad = geometry.project(m, t.quad)
+    out = np.uint8(np.clip(np.round(out + noise / noise.std() * grain), 0, 255))
+    return Sample(compressed(out, quality), sheet.truth)
+
+
+def certificate(word):
+    sheet = Sheet(748, 306, (236, 230, 214))
+    for i, line in enumerate(lines_with(word)):
+        sheet.text(51, int(34 * (2 + 1.8 * i)), line, "playfairdisplay/PlayfairDisplay[wght].ttf", 34, (40, 36, 44))
+    return photographed(sheet, [[30, 40], [758, 18], [778, 336], [12, 316]], (808, 366))
+
+
+def gaps(image, quad):
+    """Widths of the white space between words of a line, from the page's pixels."""
+    (x0, y0), (x1, y1) = np.int32(np.min(quad, 0)), np.int32(np.max(quad, 0)) + 1
+    m = image[y0:y1, x0:x1].astype(np.float32) @ np.float32([.299, .587, .114])
+    paper = cv2.GaussianBlur(cv2.dilate(m, np.ones((25, 25))), (0, 0), 9)
+    ink = (cv2.GaussianBlur(paper - m, (0, 0), .7) > .35 * np.percentile(paper - m, 98)).any(0)
+    at = np.flatnonzero(ink)
+    return [int(g) for g in np.diff(at) if g > .16 * (y1 - y0)]
+
+
+def test_gaps_beside_a_new_word_are_as_wide_as_the_others(opened):
+    ideal = certificate("station")
+    quad = next(t.quad for t in ideal.truth if "station" in t.text)
+    _, _, after = edited(opened, certificate("market"))
+    assert np.abs(np.subtract(gaps(after, quad)[-2:], gaps(ideal.image, quad)[-2:])).sum() <= 1
+
+
+def test_words_that_move_along_stay_as_dark_in_uneven_light(opened):
+    def sign(number):
+        sheet = Sheet(968, 396, (236, 190, 40))
+        for i, line in enumerate(("Open 9.30 to 17.45 daily", "Room 214 holds 60 seats", f"Call 5520 {number} to book",
+                                  "Gate 3 closes at 21.00")):
+            sheet.text(66, int(44 * (2 + 1.8 * i)), line, "oswald/Oswald[wght].ttf", 44, (28, 28, 30))
+        return photographed(sheet, [[30, 100], [948, 20], [976, 426], [12, 330]], (1008, 446), 1.1, 6, .45, 78)
+    ideal = sign("9264")
+    quad = next(t.quad for t in ideal.truth if "9264" in t.text)
+    _, _, after = edited(opened, sign("8137"), "8137", "9264")
+    (x0, y0), (x1, y1) = np.int32(np.min(quad, 0)), np.int32(np.max(quad, 0)) + 1
+
+    def darkest(m):                            # How dark the strokes of "book" are, the last word
+        m = m[y0:y1, x0:x1+30].astype(np.float32) @ np.float32([.299, .587, .114])
+        end = np.flatnonzero((cv2.GaussianBlur(m, (0, 0), 1) < 80).any(0)).max()
+        return np.percentile(m[:, end-58:end+2], 5)
+    assert abs(darkest(after) - darkest(ideal.image)) < 4
+
+
+def test_no_tip_of_an_old_letter_stays_in_a_word_gap(opened):
+    ideal = certificate("station").image
+    _, before, after = edited(opened, certificate("market"))
+    luma = lambda m: m.astype(np.float32) @ np.float32([.299, .587, .114])
+    changed = np.argwhere((before != after).any(2))
+    (y0, x0), (y1, x1) = changed.min(0), changed.max(0) + 1
+
+    def dots(m):                               # Dark things in columns where the genuine print has only paper
+        m = luma(m)[y0:y1, x0:x1]
+        away = np.median(m) - m
+        empty = cv2.dilate((np.median(ideal_) - ideal_ > 40).any(0).astype(np.uint8)[None], np.ones((1, 5)))[0] == 0
+        assert empty.sum() > 8
+        return away[:, empty].max()
+    ideal_ = luma(ideal)[y0:y1, x0:x1]
+    assert dots(after) < max(1.3 * dots(ideal), 30)
+
+
+@pytest.mark.parametrize("rough", [.15, .28])
+def test_rough_outlines_leave_no_dots_beside_letters(rough):
+    from ocr import press
+    from ocr.catalog import catalog
+    from ocr.engines.fontmatch import draw_tight
+    font = next(f for f in catalog.ensure().fonts if f.family == "PT Serif" and f.style == "Regular")
+    word = cv2.GaussianBlur(np.pad(draw_tight("harbour", font, 40), 12).astype(np.float32), (0, 0), .5)
+    for seed in range(4):
+        made = press.copy(word, rough, .4, seed)
+        paper = cv2.dilate((word > .05).astype(np.uint8), np.ones((3, 3), np.uint8)) == 0
+        assert made[paper].max() < .1
+        assert np.abs(made - press.copy(word, 0, .4, seed)).max() > .2, "Outlines are still rough"
+
+
+def faxed(word, scale, how, blur=0.0, ink=20, paper=236):
+    """Black and white in low resolution, enlarged for the screen."""
+    sheet = page(34, (0, 0, 0), (255, 255, 255), lines_with(word))
+    small = cv2.resize(sheet.base, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA)[..., 0]
+    small = (small + np.random.default_rng(2).normal(size=small.shape) * 18 > 128).astype(np.float32)
+    big = cv2.resize(small, None, fx=scale, fy=scale, interpolation=how)
+    big = np.clip(cv2.GaussianBlur(big, (0, 0), blur) if blur else big, 0, 1)
+    for t in sheet.truth:
+        t.quad = t.quad * scale / 2
+    return Sample(np.repeat(np.uint8(np.round(ink + (paper - ink) * big))[..., None], 3, 2), sheet.truth)
+
+
+@pytest.mark.parametrize("scale,how,blur", [(3, cv2.INTER_NEAREST, 0), (2.3, cv2.INTER_LINEAR, 0), (2.6, cv2.INTER_CUBIC, .4)])
+def test_a_fax_enlarged_for_the_screen_keeps_its_steps(opened, scale, how, blur):
+    ideal = faxed("fjord", scale, how, blur).image
+    _, before, after = edited(opened, faxed("market", scale, how, blur), new="fjord")
+    changed = np.argwhere((before != after).any(2))
+    (y0, x0), (y1, x1) = changed.min(0), changed.max(0) + 1
+    x1 = x0 + int((x1 - x0) * .55)             # The new word; the next one is print that moved
+    ink = lambda m: (236 - m[y0:y1, x0:x1, 0].astype(np.float32)) / 216
+    new, real = ink(after), ink(ideal)
+    # Black and white points `scale` pixels apart: what is between two equal ones is as black or white.
+    greys = lambda m: ((m > .15) & (m < .85)).sum() / (m > .15).sum()
+    assert abs(greys(new) - greys(real)) < .1
+    assert .8 < new.sum() / real.sum() < 1.2
+    if how == cv2.INTER_NEAREST:
+        whole = after[:after.shape[0] // 3 * 3, :after.shape[1] // 3 * 3, 0]
+        assert (whole == whole[1::3, 1::3].repeat(3, 0).repeat(3, 1)).mean() > .999
+
+
+@pytest.mark.parametrize("colour,quality", [((40, 70, 170), None), ((200, 40, 50), None), ((40, 70, 170), 85)])
+def test_a_stamp_runs_on_where_letters_were_removed(opened, colour, quality):
+    def rings(word):
+        sheet = page(36, lines=lines_with(word))
+        y, x = np.mgrid[0:sheet.base.shape[0], 0:sheet.base.shape[1]].astype(np.float32)
+        for size in (1, .72):
+            ring = np.abs(np.hypot((x - 300) / 130, (y - 140) / 64) - size) * 64
+            ink = np.clip(3 - ring, 0, 1)[..., None] * .85
+            sheet.base *= 1 - ink + ink * np.float32(colour) / 255
+        made = sheet.finish(.6, 1.5)
+        return Sample(compressed(made.image, quality), made.truth) if quality else made
+    ideal = rings("tavern").image
+    _, before, after = edited(opened, rings("market"), new="tavern")
+    tint = lambda m: cv2.blur(m[..., 0].astype(np.float32) - m[..., 2], (3, 3))
+    real, plain = tint(ideal), np.median(tint(ideal))
+    near = cv2.dilate((np.abs(real - plain) > 12).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    near &= (before != after).any(2)
+    assert np.abs(tint(after) - real)[near].sum() / np.abs(real - plain)[near].sum() < .225
