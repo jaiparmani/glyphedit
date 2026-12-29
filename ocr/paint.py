@@ -487,7 +487,10 @@ def _letters(image, quad, word, base, font, style, ratio, line, sag, finish, col
         own = np.isin(labels, members).astype(np.uint8)
         near = cv2.dilate(own, np.ones((7, 7), np.uint8)) > 0
         others = (labels > 0) & (own == 0)
-        ink = np.where(near & ~others, alpha, 0).astype(np.float32)
+        # Soft edges of the letters on either side would become specks beside this one.
+        beside = (cv2.dilate(others.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0) & \
+            (cv2.dilate(own, np.ones((3, 3), np.uint8)) == 0)
+        ink = np.where(near & ~others & ~beside, alpha, 0).astype(np.float32)
         rows = np.flatnonzero(own.any(1))
         x0, x1 = max(0, a - 3), min(ink.shape[1], b + 3)
         y0, y1 = max(0, rows[0] - 3), min(ink.shape[0], rows[-1] + 4)
@@ -831,11 +834,50 @@ def erase_mask(model, rows_words, shape):
     return mask
 
 
+def _crumbs(image, mask, avoid, model):
+    """Add to an erased area what is left of its letters: hairlines, serifs and broken bits.
+
+    The measured ink leaves out whatever is too faint or too small to be a letter. Beside a letter
+    that is gone it would stay as a speck. Larger things, such as rules, are not touched.
+    """
+    if not mask.any() or any(r.line.other is not None for r in model.rows):
+        return mask
+    ys, xs = np.nonzero(mask)
+    size = model.style.size
+    reach = int(np.clip(.12 * size, 3, 9))
+    x0, y0 = max(0, xs.min() - 3 * reach), max(0, ys.min() - 3 * reach)
+    there = slice(y0, ys.max() + 3 * reach + 1), slice(x0, xs.max() + 3 * reach + 1)
+    inside, clear = _own(mask[there], avoid[there])
+    clear &= ~inside
+    near = (cv2.dilate(mask[there], np.ones((2 * reach + 1,) * 2, np.uint8)) > 0) & clear
+    if clear.sum() < 50:
+        return mask
+    pixels = image[there].astype(np.float32)
+    weight = clear.astype(np.float32)
+    soft = lambda m: cv2.GaussianBlur(m, (0, 0), max(3.0, .3 * size))
+    paper = soft(pixels * weight[..., None]) / np.maximum(soft(weight), 1e-3)[..., None]
+    axis = model.ink - np.median(pixels[clear], 0)
+    ink = np.where(clear, ((pixels - paper) @ axis) / max(float(axis @ axis), 400), 0).astype(np.float32)
+    grain = 1.4826 * float(np.median(np.abs(ink[clear])))
+    count, names, boxes, _ = cv2.connectedComponentsWithStats((ink > max(.03, 1.8 * grain)).astype(np.uint8))
+    peak, beyond = np.zeros(count), np.zeros(count, bool)
+    np.maximum.at(peak, names.ravel(), ink.ravel())
+    beyond[np.unique(names[clear & ~near])] = True
+    small = (boxes[:, 2] < .6 * size) & (boxes[:, 3] < .6 * size)
+    crumbs = small & ~beyond & (peak > max(.06, 4 * grain))
+    crumbs[0] = False
+    if not crumbs.any():
+        return mask
+    out = mask.copy()
+    out[there][(cv2.dilate(crumbs[names].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0) & clear] = 255
+    return out
+
+
 def background(image, model, avoid):
     """The region with all its text removed, computed once. Returns (pixels, x, y)."""
     if model.paper is None:
         mask = erase_mask(model, {i: None for i in range(len(model.rows))}, image.shape)
-        mask = _halos(image, mask, avoid, presses.study(image, avoid).jpeg)
+        mask = _halos(image, _crumbs(image, mask, avoid, model), avoid, presses.study(image, avoid).jpeg)
         ys, xs = np.nonzero(mask)
         reach = int(max(40, 2 * model.style.size))   # Room to look for clean paper
         a, b = max(0, xs.min() - reach), max(0, ys.min() - reach)
@@ -990,7 +1032,7 @@ def paint(image, model, text, quad, style, avoid, onto=None, changes=None, holes
 
     if texture := any(t.style.texture for t in tokens):
         press = printing(image, model, avoid)
-        mask = _halos(image, mask, avoid, press.camera.jpeg)
+        mask = _halos(image, _crumbs(image, mask, avoid, model), avoid, press.camera.jpeg)
     # Screenshots and faxes have the same pixels in every copy of a letter. Moving by whole pixels
     # keeps them, and keeps the grain of a word that only moves along.
     upright = _upright(quad, model.sag) and still

@@ -85,7 +85,8 @@ class Press:
         share, size = self.wear
         if not share:
             return alpha
-        return alpha * holes(alpha.shape, share, size, seed)
+        blur = 0.0 if self.tones else float(np.sqrt((self.blur[0] + self.blur[2]) / 2))
+        return alpha * holes(alpha.shape, share, size, seed, blur)
 
     def vary(self, paper, axis, seed, share=1.0):
         """Variation to add to ink of one colour. `axis` is the way from ink to paper."""
@@ -112,8 +113,11 @@ class Press:
         return out
 
 
-def holes(shape, share, size, seed):
-    """What is left of ink, 0 to 1, when a share of it is missing in patches of a size."""
+def holes(shape, share, size, seed, blur=0.0):
+    """What is left of ink, 0 to 1, when a share of it is missing in patches of a size.
+
+    The ink was lost before the page was scanned, so the scanner's `blur` softens the gaps too.
+    """
     h, w = shape
     pad = int(4 * size) + 1
     rng = np.random.default_rng((*seed, 11))
@@ -121,10 +125,19 @@ def holes(shape, share, size, seed):
     field_ = field_[pad:pad+h, pad:pad+w] * (2 * np.sqrt(np.pi) * size)     # Back to unit strength
     steps = np.linspace(-4, 4, 400)
     level = steps[np.searchsorted(np.cumsum(np.exp(-steps ** 2 / 2)) / np.exp(-steps ** 2 / 2).sum(), share)]
-    return np.clip((field_ - level) * .8 * size + .5, 0, 1).astype(np.float32)
+    cut = lambda level: np.clip((field_ - level) * .8 * size + .5, 0, 1).astype(np.float32)
+    if blur < .3:
+        return cut(level)
+    best = None                                # Blur closes small gaps, so more of them are needed
+    for more in np.arange(0, 1.3, .1):
+        soft = cv2.GaussianBlur(cut(level + more), (0, 0), blur)
+        gap = abs((soft < .5).mean() - share)
+        if best is None or gap < best[0]:
+            best = gap, soft
+    return best[1]
 
 
-def wear(pairs):
+def wear(pairs, blur=0.0):
     """Share of the ink that is missing inside strokes and the size of the gaps.
 
     `pairs` are (printed, drawn) coverage of the same words, both blurred alike. A slightly wrong
@@ -163,7 +176,7 @@ def wear(pairs):
     share = min(whole / inner, 3 * gone / inner, .2)
     goal, best = turns[0] / max(turns[1], 1), None
     for size in (1.0, 1.5, 2.2, 3.2, 4.8):
-        made = (holes((256, 256), share, size, (7,)) < .35)
+        made = holes((256, 256), share, size, (7,), blur) < (.35 if blur < .3 else .45)
         rate = ((made[1:] ^ made[:-1]).mean() + (made[:, 1:] ^ made[:, :-1]).mean()) / 2
         if best is None or abs(np.log((rate + 1e-3) / (goal + 1e-3))) < best[0]:
             best = (abs(np.log((rate + 1e-3) / (goal + 1e-3))), size)
@@ -185,10 +198,15 @@ def photocopy(crop):
     return True, bool(small[1:].sum() > .5 * (~small[1:]).sum() + 4)
 
 
+def edges(level):
+    """Where noise may push coverage over the threshold: at letters, not as dots in the paper beside them."""
+    return np.clip(level / .2, 0, 1)
+
+
 def copy(level, rough, smear, seed):
     """Coverage as a photocopier leaves it: rough outlines, hard contrast, a little blur."""
     noise = cv2.GaussianBlur(np.random.default_rng(seed).normal(size=level.shape).astype(np.float32), (0, 0), .8)
-    level = np.clip((level + noise / max(noise.std(), 1e-6) * rough - .5) * 3 + .5, 0, 1)
+    level = np.clip((level + noise / max(noise.std(), 1e-6) * rough * edges(level) - .5) * 3 + .5, 0, 1)
     return cv2.GaussianBlur(level, (0, 0), smear) if smear else level
 
 
@@ -340,7 +358,7 @@ def ragged(seen, alphas, size):
         soft = [cv2.GaussianBlur(a, (0, 0), blur) for a in alphas]
         for gain in (.8, .9, 1.0, 1.1, 1.25):
             for rough in (0, .05, .1, .15, .2, .28):
-                made = [(a * gain + f / f.std() * rough > .5).astype(np.float32) for a, f in zip(soft, fields)]
+                made = [(a * gain + f / f.std() * rough * edges(a) > .5).astype(np.float32) for a, f in zip(soft, fields)]
                 miss = np.abs(np.log((features(made) + 1) / (goal + 1))).sum()
                 if best is None or miss < best[0]:
                     best = (miss, blur, gain, rough)

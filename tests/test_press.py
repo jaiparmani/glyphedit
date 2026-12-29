@@ -143,3 +143,59 @@ def test_no_compression_marks_stay_where_a_longer_word_was(opened, size, ink, pa
     left = inked(before, 25) & ~inked(ideal, 41) & ~inked(after, 41)
     assert left.sum() > 300
     assert (np.abs(after[left] - clean).max(1) > 1).mean() < .005
+
+
+def photographed(sheet, corners, size, blur=.5, grain=4, shade=.15, quality=80):
+    """A page seen by a camera: a little turned, shaded to the right, soft, grainy and compressed."""
+    from ocr import geometry
+    h, w = sheet.base.shape[:2]
+    m = cv2.getPerspectiveTransform(np.float32([[0, 0], [w, 0], [w, h], [0, h]]), np.float32(corners))
+    out = cv2.warpPerspective(np.uint8(np.clip(sheet.base, 0, 255)), m, size, flags=cv2.INTER_AREA,
+                              borderValue=(92, 74, 58)).astype(np.float32)
+    y, x = np.mgrid[0:size[1], 0:size[0]].astype(np.float32)
+    out = cv2.GaussianBlur(out, (0, 0), blur) * (1 - shade * x / size[0] - .5 * shade * y / size[1])[..., None]
+    rng = np.random.default_rng(3)
+    noise = rng.normal(size=(*out.shape[:2], 1)) + .3 * rng.normal(size=out.shape)
+    noise = cv2.GaussianBlur(noise.astype(np.float32), (0, 0), .6)
+    for t in sheet.truth:
+        t.quad = geometry.project(m, t.quad)
+    out = np.uint8(np.clip(np.round(out + noise / noise.std() * grain), 0, 255))
+    return Sample(compressed(out, quality), sheet.truth)
+
+
+def certificate(word):
+    sheet = Sheet(748, 306, (236, 230, 214))
+    for i, line in enumerate(lines_with(word)):
+        sheet.text(51, int(34 * (2 + 1.8 * i)), line, "playfairdisplay/PlayfairDisplay[wght].ttf", 34, (40, 36, 44))
+    return photographed(sheet, [[30, 40], [758, 18], [778, 336], [12, 316]], (808, 366))
+
+
+def test_no_tip_of_an_old_letter_stays_in_a_word_gap(opened):
+    ideal = certificate("station").image
+    _, before, after = edited(opened, certificate("market"))
+    luma = lambda m: m.astype(np.float32) @ np.float32([.299, .587, .114])
+    changed = np.argwhere((before != after).any(2))
+    (y0, x0), (y1, x1) = changed.min(0), changed.max(0) + 1
+
+    def dots(m):                               # Dark things in columns where the genuine print has only paper
+        m = luma(m)[y0:y1, x0:x1]
+        away = np.median(m) - m
+        empty = cv2.dilate((np.median(ideal_) - ideal_ > 40).any(0).astype(np.uint8)[None], np.ones((1, 5)))[0] == 0
+        assert empty.sum() > 8
+        return away[:, empty].max()
+    ideal_ = luma(ideal)[y0:y1, x0:x1]
+    assert dots(after) < max(1.3 * dots(ideal), 30)
+
+
+@pytest.mark.parametrize("rough", [.15, .28])
+def test_rough_outlines_leave_no_dots_beside_letters(rough):
+    from ocr import press
+    from ocr.catalog import catalog
+    from ocr.engines.fontmatch import draw_tight
+    font = next(f for f in catalog.ensure().fonts if f.family == "PT Serif" and f.style == "Regular")
+    word = cv2.GaussianBlur(np.pad(draw_tight("harbour", font, 40), 12).astype(np.float32), (0, 0), .5)
+    for seed in range(4):
+        made = press.copy(word, rough, .4, seed)
+        paper = cv2.dilate((word > .05).astype(np.uint8), np.ones((3, 3), np.uint8)) == 0
+        assert made[paper].max() < .1
+        assert np.abs(made - press.copy(word, 0, .4, seed)).max() > .2, "Outlines are still rough"
