@@ -170,6 +170,25 @@ def certificate(word):
     return photographed(sheet, [[30, 40], [758, 18], [778, 336], [12, 316]], (808, 366))
 
 
+def test_words_that_move_along_stay_as_dark_in_uneven_light(opened):
+    def sign(number):
+        sheet = Sheet(968, 396, (236, 190, 40))
+        for i, line in enumerate(("Open 9.30 to 17.45 daily", "Room 214 holds 60 seats", f"Call 5520 {number} to book",
+                                  "Gate 3 closes at 21.00")):
+            sheet.text(66, int(44 * (2 + 1.8 * i)), line, "oswald/Oswald[wght].ttf", 44, (28, 28, 30))
+        return photographed(sheet, [[30, 100], [948, 20], [976, 426], [12, 330]], (1008, 446), 1.1, 6, .45, 78)
+    ideal = sign("9264")
+    quad = next(t.quad for t in ideal.truth if "9264" in t.text)
+    _, _, after = edited(opened, sign("8137"), "8137", "9264")
+    (x0, y0), (x1, y1) = np.int32(np.min(quad, 0)), np.int32(np.max(quad, 0)) + 1
+
+    def darkest(m):                            # How dark the strokes of "book" are, the last word
+        m = m[y0:y1, x0:x1+30].astype(np.float32) @ np.float32([.299, .587, .114])
+        end = np.flatnonzero((cv2.GaussianBlur(m, (0, 0), 1) < 80).any(0)).max()
+        return np.percentile(m[:, end-58:end+2], 5)
+    assert abs(darkest(after) - darkest(ideal.image)) < 4
+
+
 def test_no_tip_of_an_old_letter_stays_in_a_word_gap(opened):
     ideal = certificate("station").image
     _, before, after = edited(opened, certificate("market"))

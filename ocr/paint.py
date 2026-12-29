@@ -933,8 +933,12 @@ def _upright(quad, sag):
     return not sag and np.abs(quad - quad[0] - geo.rect(*geo.size(quad))).max() < .35
 
 
-def _rest(crop, alpha, ink, light=0.0):
-    """What is left of printed letters after paper and flat ink: grain, blotches, halos, colour bleed."""
+def _rest(crop, alpha, ink, light=0.0, usual_paper=None):
+    """What is left of printed letters after paper and flat ink: grain, blotches, halos, colour bleed.
+
+    With `light`, the light of this place is taken out of the ink. A whole word keeps what else makes
+    it darker or paler than others, for which `usual_paper` is needed; single letters are evened out.
+    """
     crop = crop.astype(np.float32)
     clear = (cv2.dilate((alpha > .3).astype(np.uint8), np.ones((17, 17), np.uint8)) == 0).astype(np.float32)
     if clear.mean() < .03:
@@ -943,6 +947,9 @@ def _rest(crop, alpha, ink, light=0.0):
     weight = cv2.GaussianBlur(clear, (0, 0), sigma) + 1e-4
     usual = np.median(crop[clear > 0], 0) if clear.any() else crop.reshape(-1, 3).max(0)
     paper = (cv2.GaussianBlur(crop * clear[..., None], (0, 0), sigma) + 1e-4 * usual) / weight[..., None]
+    if light and usual_paper is not None:
+        lit = np.clip(((paper @ LUMA + 4) / (usual_paper @ LUMA + 4)) ** light, .25, 2.5)
+        return crop - paper * (1 - alpha[..., None]) - ink * (lit * alpha)[..., None]
     rest = crop - paper * (1 - alpha[..., None]) - ink * alpha[..., None]
     if light:                                  # The light here is not the light where it will go
         wide = lambda m: cv2.GaussianBlur(m, (0, 0), sigma)
@@ -960,7 +967,7 @@ def _within(rest, own, others=None):
     return np.dstack([rest * soft[..., None], soft]).astype(np.float32)
 
 
-def _sprite(image, model, word):
+def _sprite(image, model, word, usual=None):
     pad = 2
     line = model.rows[word.row].line
     crop = _cut(image, model.quad, word, pad, SPRITE, model.sag)
@@ -968,7 +975,7 @@ def _sprite(image, model, word):
     solid = alpha > .35
     if model.press is not None and model.press.rough:   # Streaks of wood can be as light as the paint
         solid &= typo.clean(alpha, pad * SPRITE, alpha.shape[0] - 2 * pad * SPRITE)[1]
-    rest = _within(_rest(crop, alpha, _rgb(model.style.color), model.light) * (line.other is None), solid)
+    rest = _within(_rest(crop, alpha, _rgb(model.style.color), model.light, usual) * (line.other is None), solid)
     # Keep faint paper texture around the word out of the sprite.
     size = int(2 * SPRITE) | 1
     near = cv2.dilate(solid.astype(np.uint8), np.ones((size, size), np.uint8)) > 0
@@ -1052,7 +1059,8 @@ def paint(image, model, text, quad, style, avoid, onto=None, changes=None, holes
             reused += len(t.text)
             if id(t.kept) in fixed:
                 continue
-            alpha, rest, pad = _sprite(image, model, t.kept)
+            alpha, rest, pad = _sprite(image, model, t.kept,
+                                       _usual_paper(model, avoid, image) if t.style.texture else None)
             x, y = t.x, level(t) + t.kept.top - model.rows[t.kept.row].baseline
             if upright:
                 x = t.kept.x0 + round(x - t.kept.x0)
