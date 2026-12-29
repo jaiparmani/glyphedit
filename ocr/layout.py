@@ -27,9 +27,10 @@ def straighten(image, lines):
     """Rebuild each OCR box from its ink, along a direction the page agrees on."""
     found = []
     for line in lines:
-        result = typo.refine(image, line.quad)
+        hindi = shaping.shaped(line.text)
+        result = typo.refine(image, line.quad, hindi)
         if result is not None:
-            again = typo.refine(image, geo.bound(result[0], result[1]))
+            again = typo.refine(image, geo.bound(result[0], result[1]), hindi)
             result = again if again and (again[3] or not result[3]) else result
         found.append(result)
     angle = lambda d: np.degrees(np.arctan2(d[1], d[0]))

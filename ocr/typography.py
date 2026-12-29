@@ -209,9 +209,9 @@ def scan_line(image, quad, sag=0.0, pad_share=.25, target=44, most=3.0):
     return crop, alpha, ink, paper, scale, pad
 
 
-def refine(image, quad):
+def refine(image, quad, hindi=False):
     """Find the true baseline direction and ink outline of a detected line."""
-    found, close = _outline(image, quad, .25), _outline(image, quad, .1)
+    found, close = _outline(image, quad, .25, hindi), _outline(image, quad, .1, hindi)
     if found is None or close is None:
         return found or close
     # The wider margin can take in the table behind a photographed page and mistake it for paper.
@@ -221,7 +221,20 @@ def refine(image, quad):
     return close if apart > .15 * geo.size(quad)[1] else found
 
 
-def _outline(image, quad, margin):
+def _headline(mask, height):
+    """Points (x, y) along the bar that Hindi letters hang from, where there is one."""
+    found, step = [], max(4, int(height * .5))
+    for a in range(0, mask.shape[1] - step, step):
+        rows = mask[:mask.shape[0] * 3 // 5, a:a + 2 * step].mean(1)    # Never below the middle
+        top = int(np.argmax(rows))
+        if rows[top] > .85:
+            near = slice(max(0, top - 3), top + 4)
+            bar = np.where(rows[near] > .5 * rows[top], rows[near], 0)
+            found.append((a + step, float((np.arange(near.start, near.start + len(bar)) * bar).sum() / bar.sum())))
+    return np.array(found, float).reshape(-1, 2)
+
+
+def _outline(image, quad, margin, hindi=False):
     _, alpha, _, _, scale, pad = scan_line(image, quad, pad_share=margin)
     height = geo.size(quad)[1] * scale
     _, mask, stats = clean(alpha, pad * scale, height)
@@ -230,10 +243,12 @@ def _outline(image, quad, margin):
     big = stats[stats[:, 3] > .3 * height]
     slope = sag = 0.0
     width = geo.size(quad)[0] * scale
-    reliable = width > 4 * height and len(big) >= 5
+    # Signs below Hindi letters make their lower ends uneven, so its headline shows the direction.
+    points = _headline(mask, height) if hindi else \
+        np.stack([big[:, 0] + big[:, 2] / 2, big[:, 1] + big[:, 3]], 1).astype(float)
+    reliable = width > 4 * height and len(points) >= 5
     if reliable:
-        x = big[:, 0] + big[:, 2] / 2
-        y = (big[:, 1] + big[:, 3]).astype(float)
+        x, y = points.T
         i, j = np.triu_indices(len(x), 1)
         far = np.abs(x[i] - x[j]) > width * .2
         if far.any():

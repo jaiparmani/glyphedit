@@ -14,12 +14,13 @@ import numpy as np
 
 from .. import geometry as geo
 from ..interfaces import OcrLine
-from ..shaping import DEVANAGARI, LATIN
+from ..shaping import DEVANAGARI, LATIN, shaped
 from .lines import SURE, join
 
 CLEAR = .9                                     # Mean certainty of a Hindi line that can be relied on
-DOUBT = .75                                    # Below this nothing is read as Hindi at all
+DOUBT = .6                                     # Below this nothing is read as Hindi at all
 UNSURE = .79                                   # Shown as "Unsure" in the editor, which starts at 0.8
+WEAK = .45                                     # Detection score that is enough for a Hindi line
 SIDE = .35                                     # Room beside the line, or a final danda gets lost
 WESTERN = str.maketrans("०१२३४५६७८९", "0123456789")
 FIGURES = re.compile("[0-9\u0966-\u096f]")
@@ -41,6 +42,16 @@ def _wide(quad):
 
 def _score(letters):
     return float(np.mean([p for _, p, _ in letters])) if letters else 0.0
+
+
+def only(image, faint):
+    """Those of the weakly detected lines that are Hindi. A generator like `pick`.
+
+    The detector is less sure of large Hindi letters, because of the bar along their top. For any
+    other text the usual limit stays.
+    """
+    found = yield from pick(image, faint)
+    return [v for v in found if shaped(v.text) and v.confidence >= CLEAR]
 
 
 def pick(image, lines):

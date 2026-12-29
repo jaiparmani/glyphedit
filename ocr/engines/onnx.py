@@ -72,21 +72,18 @@ def steps(image, characters, limit=4000, tile=None):
     small = cv2.resize(image, size, interpolation=cv2.INTER_AREA if scale < .5
                        else cv2.INTER_LINEAR)
     heat = yield from detect(small, tile)
-    lines = []
-    for quad in in_order(boxes(heat, w, h)):
+    lines, faint = [], []
+    sure, weak = boxes(heat, w, h)
+    for k, quad in enumerate(in_order(sure) + weak):
         crop = cut(image, quad)
         flip = (yield "ori", normal(cv2.resize(crop, (160, 80))))[0]
         turned = bool(flip[1] > flip[0])
         text, score, _ = yield from recognise(np.rot90(crop, 2) if turned else crop, characters)
-        lines.append(OcrLine(text, score, upright(quad, turned)))
-    work, answer = hindi.pick(image, lines), None
-    while True:
-        try:
-            name, crop = work.send(answer)
-        except StopIteration as done:
-            lines = done.value
-            break
-        answer = yield from recognise(crop, characters, name)
+        (lines if k < len(sure) else faint).append(OcrLine(text, score, upright(quad, turned)))
+    lines = yield from _chosen(hindi.pick(image, lines), characters)
+    if faint:
+        lines += yield from _chosen(hindi.only(image, faint), characters)
+        lines.sort(key=lambda v: v.quad[:, 1].min())
     again, answer = settle(image, lines), None
     while True:
         try:
@@ -94,6 +91,16 @@ def steps(image, characters, limit=4000, tile=None):
         except StopIteration as done:
             return done.value
         answer = (yield from recognise(crop, characters))[:2]
+
+
+def _chosen(work, characters):
+    answer = None
+    while True:
+        try:
+            name, crop = work.send(answer)
+        except StopIteration as done:
+            return done.value
+        answer = yield from recognise(crop, characters, name)
 
 
 def recognise(crop, characters, name="rec"):
@@ -114,11 +121,14 @@ def recognise(crop, characters, name="rec"):
 
 
 def boxes(heat, width, height):
-    """Quads around the detected blobs, in page pixels (differentiable binarisation)."""
+    """Quads around the detected blobs, in page pixels (differentiable binarisation).
+
+    Returns the clear ones, and long ones that are too faint for anything but Hindi.
+    """
     contours, _ = cv2.findContours((heat > THRESHOLD).astype(np.uint8), cv2.RETR_LIST,
                                    cv2.CHAIN_APPROX_SIMPLE)
     scale = np.array([width / heat.shape[1], height / heat.shape[0]])
-    found = []
+    found, faint = [], []
     for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:1000]:
         centre, size, angle = cv2.minAreaRect(contour)
         if min(size) < 3:
@@ -129,7 +139,8 @@ def boxes(heat, width, height):
         part = heat[y0:y1, x0:x1]
         mask = np.zeros(part.shape, np.uint8)
         cv2.fillPoly(mask, [(corners - (x0, y0)).astype(np.int32)], 1)
-        if cv2.mean(part, mask)[0] < KEEP:
+        clear = cv2.mean(part, mask)[0]
+        if clear < (hindi.WEAK if max(size) > 4 * min(size) else KEEP):
             continue
         # The model finds the middle of each line; grow it back to the full letters.
         grow = size[0] * size[1] * GROW / (2 * (size[0] + size[1]))
@@ -138,8 +149,8 @@ def boxes(heat, width, height):
         left, right = quad[:2], quad[2:]
         left, right = left[np.argsort(left[:, 1])], right[np.argsort(right[:, 1])]
         quad = np.array([left[0], right[0], right[1], left[1]]) * scale
-        found.append(np.clip(np.round(quad), 0, (width, height)))
-    return found
+        (found if clear >= KEEP else faint).append(np.clip(np.round(quad), 0, (width, height)))
+    return found, faint
 
 
 def in_order(quads):
