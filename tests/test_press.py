@@ -285,3 +285,15 @@ def test_a_stamp_runs_on_where_letters_were_removed(opened, colour, quality):
     near = cv2.dilate((np.abs(real - plain) > 12).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
     near &= (before != after).any(2)
     assert np.abs(tint(after) - real)[near].sum() / np.abs(real - plain)[near].sum() < .225
+
+
+def test_a_new_word_on_a_photographed_notice_is_not_darker_than_its_neighbours(open_sample):
+    doc = open_sample("notice")
+    line = line_of(doc, "Village")
+    old, new = line["text"].split()[1], "Autumn"
+    doc.edit(0, line["id"], line["text"].replace(old, new))
+    (x0, y0), (x1, y1) = np.int32(np.min(line["quad"], 0)), np.int32(np.max(line["quad"], 0)) + 1
+    luma = doc.current(0)[y0:y1, x0:x1].astype(np.float32) @ np.float32([.299, .587, .114])
+    third = luma.shape[1] // 3
+    first, middle, last = (np.percentile(luma[:, i * third:(i + 1) * third], 5) for i in range(3))
+    assert abs(middle - (first + last) / 2) < 6
