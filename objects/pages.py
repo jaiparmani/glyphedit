@@ -5,6 +5,7 @@ import re
 import uuid
 import zipfile
 from io import BytesIO
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -126,12 +127,21 @@ class Objects:
             return rows
         return self.lists.get(self._key("native", self._revision(), n), make)
 
-    def _host(self, n):
+    def _rows(self, n):
+        """What `_native` returns, for listing only. A photo is its own page, so nothing has to
+        be wrapped in a PDF and read back to know that."""
+        if self.doc.meta["kind"] != "image":
+            return self._native(n)
+        w, h = (self.doc.page(n)[k] for k in ("width", "height"))
+        photo = SimpleNamespace(id="photo", locked=None, info=dict(width=w, height=h))
+        return [(photo, np.array([[0, 0], [w, 0], [w, h], [0, h]], float), FULL, None, None)]
+
+    def _host(self, n, listing=False):
         """The scan behind a page: one picture that covers nearly all of it."""
         info = self.doc.page(n)
         area = info["width"] * info["height"]
         best = None
-        for row in self._native(n):
+        for row in self._rows(n) if listing else self._native(n):
             share = cv2.contourArea(np.float32(row[1])) / area
             if share > (.9 if info["mode"] == "image" else .6) and not row[0].locked:
                 if best is None or share > best[0]:
@@ -146,14 +156,14 @@ class Objects:
         path = self._file(n)
         saved = json.loads(path.read_text()) if path.exists() else dict(vision=None, manual=[])
         if saved["vision"] is None and look:
-            host = self._host(n)
+            host = self._host(n, listing=True)
             seen = []
             if host is not None:
                 # A PDF's own text says nothing about words inside its scan, so read those.
                 lines = [r["quad"] for r in self.doc.regions(n) if r["level"] == "line"] \
                     if self.doc.page(n)["mode"] == "image" else \
                     [r.quad for r in registry.get("ocr").read(self.doc.original(n))]
-                small = [q for f, q, *_ in self._native(n) if f.id != host[0].id]
+                small = [q for f, q, *_ in self._rows(n) if f.id != host[0].id]
                 for quad, sure, kind in registry.get("regions").find(self.doc.original(n), lines):
                     if all(regions.overlap(quad, q) < .5 for q in small):
                         seen.append(dict(id=f"r{len(seen)}", quad=_round(tidy(quad)),
@@ -169,9 +179,9 @@ class Objects:
     def list(self, n, look=True):
         """All pictures and drawings on a page, in stacking order."""
         info, changed = self.doc.page(n), {e["id"]: e for e in self.edits(n).values()}
-        host = self._host(n)
+        host = self._host(n, listing=True)
         out = []
-        for f, quad, crop, turned, digest in self._native(n):
+        for f, quad, crop, turned, digest in self._rows(n):
             if host is not None and f.id == host[0].id and (
                     info["mode"] == "image" or self.doc.meta["kind"] == "image"):
                 continue                       # The scan itself is the page, not an object on it
@@ -212,7 +222,7 @@ class Objects:
     def pending(self):
         """Scanned pages that have not been searched for pictures yet."""
         return [n for n in range(len(self.doc.meta["pages"]))
-                if self._host(n) is not None and self._found(n, False)["vision"] is None]
+                if self._host(n, listing=True) is not None and self._found(n, False)["vision"] is None]
 
     def others(self, n):
         """Everything else on a page in the same model: the page, vector art, text and notes."""
@@ -277,7 +287,7 @@ class Objects:
         """Fill in how often each picture is used in the document."""
         uses = {}
         for n in range(len(self.doc.meta["pages"])):
-            for *_, digest in self._native(n):
+            for *_, digest in self._rows(n):
                 uses[digest] = uses.get(digest, 0) + 1
         for o in objects:
             if o.digest and o.origin == "native":

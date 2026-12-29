@@ -33,6 +33,7 @@ MAX_PAGES = 200
 MAX_HISTORY = 200
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 EXACT_DPI = 200
+WORKING = None                                 # Pixels to open images at, where memory is short
 CLOSE = .56                                    # Font score that counts as a real match
 
 
@@ -94,6 +95,40 @@ def png(image):
     return data.tobytes()
 
 
+def _smaller(image, most):
+    """The file of a picture with at most so many pixels, turned upright."""
+    k = (most / (image.width * image.height)) ** .5
+    # Rounded down, so that a photo of exactly twice the size is decoded at half size at once.
+    size = max(1, int(image.width * k + 1e-6)), max(1, int(image.height * k + 1e-6))
+    icc, dpi = image.info.get("icc_profile"), image.info.get("dpi")
+    image.draft(None, size)                    # JPEG can skip detail while decoding
+    clear = image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info
+    if image.mode == "P" or clear:
+        image = image.convert("RGBA" if clear else "RGB")
+    exif = image.getexif().get(0x0112)
+    if image.size != size:
+        image = image.resize(size, Image.Resampling.LANCZOS)
+    turn = {2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180,
+            4: Image.Transpose.FLIP_TOP_BOTTOM, 5: Image.Transpose.TRANSPOSE,
+            6: Image.Transpose.ROTATE_270, 7: Image.Transpose.TRANSVERSE,
+            8: Image.Transpose.ROTATE_90}.get(exif)
+    if turn is not None:
+        image = image.transpose(turn)
+    out, more = BytesIO(), {}
+    if icc:
+        more["icc_profile"] = icc
+    try:
+        if dpi:
+            more["dpi"] = tuple(float(d) * k for d in dpi)
+    except (TypeError, ValueError, ZeroDivisionError):
+        pass
+    if image.mode in ("RGB", "L", "CMYK"):
+        image.save(out, "JPEG", quality=97, subsampling=0, **more)
+    else:
+        image.save(out, "PNG", compress_level=1, exif=b"", **more)
+    return out.getvalue()
+
+
 class Document:
     def __init__(self, folder, meta):
         self.folder, self.meta, self.lock = folder, meta, threading.RLock()
@@ -122,7 +157,7 @@ class Document:
                 cls._from_image(folder, meta, data)
             doc = cls(folder, meta)
             doc.save()
-        except Exception:
+        except BaseException:                  # Also when the browser has to fetch a library first
             shutil.rmtree(folder, ignore_errors=True)
             raise
         return doc
@@ -133,6 +168,11 @@ class Document:
             image = Image.open(BytesIO(data), formats=("PNG", "JPEG", "WEBP"))
             if image.width * image.height > MAX_PIXELS:
                 raise ValueError("Choose an image under 80 megapixels.")
+            if WORKING and image.width * image.height > WORKING * 1.05:
+                meta["reduced"] = [image.width, image.height]
+                data = _smaller(image, WORKING)
+                del image
+                return Document._from_image(folder, meta, data)
             image.load()
         except UnidentifiedImageError:
             raise ValueError("Choose a PNG, JPEG, WebP or PDF file.") from None
@@ -147,7 +187,7 @@ class Document:
         meta.update(kind="image", format=image.format)
         icc = image.info.get("icc_profile")
         if image.format == "JPEG":
-            image = ImageOps.exif_transpose(image)
+            ImageOps.exif_transpose(image, in_place=True)
         alpha = None
         if image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info:
             image = image.convert("RGBA")
@@ -162,9 +202,12 @@ class Document:
             write(folder / "profile.icc", icc)
         if alpha is not None:
             alpha.save(folder / "alpha.png")
-        write(folder / "p0.png", png(np.asarray(image.convert("RGB"))))
+        width, height = image.size
+        pixels = np.asarray(image if image.mode == "RGB" else image.convert("RGB"))
+        del image, alpha                       # A phone has no room for several copies
+        write(folder / "p0.png", png(pixels))
         write(folder / "source.bin", data)
-        meta["pages"] = [dict(width=image.width, height=image.height, mode="image", dpi=dpi)]
+        meta["pages"] = [dict(width=width, height=height, mode="image", dpi=dpi)]
 
     @staticmethod
     def _from_pdf(folder, meta, data, password=None):
@@ -244,7 +287,7 @@ class Document:
         m = self.meta
         return dict(
             id=m["id"], name=m["name"], kind=m["kind"], blocked=m["blocked"],
-            restricted=m.get("restricted", False),
+            restricted=m.get("restricted", False), reduced=m.get("reduced"),
             pages=[dict(index=i, width=p["width"], height=p["height"], mode=p["mode"],
                         scale=self.objects.scale(i), version=self.version(i)) for i, p in enumerate(m["pages"])],
             edits=self.edits(), cursor=m["cursor"],
@@ -288,7 +331,7 @@ class Document:
         stored = cv2.imread(str(path), cv2.IMREAD_COLOR)
         if stored is None or stored.shape[:2] != (info["height"], info["width"]):
             raise ValueError("The stored copy of this page is damaged. Open the file again.")
-        image = cv2.cvtColor(stored, cv2.COLOR_BGR2RGB)
+        image = cv2.cvtColor(stored, cv2.COLOR_BGR2RGB, dst=stored)
         image.setflags(write=False)
         return image
 
@@ -335,6 +378,7 @@ class Document:
             found, _ = layout.build(self.original(n), lines)
             write(path, json.dumps(found).encode())
             cache.drop(self.meta["id"])
+            model_cache.drop(self.meta["id"])
             self._guard(found)
             return found
 
@@ -388,6 +432,14 @@ class Document:
         with self.lock:
             if self.folder.exists():
                 self._measured(n)
+
+    def warm(self, n, rid):
+        """Do the slow part of the first preview ahead of it."""
+        with self.lock:
+            if self.folder.exists():
+                model = self.model(n, rid)
+                paint.background(self.original(n), model, self._measured(n)[1])
+                model.glyphs
 
     def _reading(self, n, lid):
         """The fonts that could have printed a line, measured once."""
@@ -461,7 +513,7 @@ class Document:
             built.collect = lambda: paint.harvest(image, built, near)
             return built
         with self.lock:
-            return cache.get((self.meta["id"], "model", n, rid), make)
+            return model_cache.get((self.meta["id"], "model", n, rid), make)
 
     def _related(self, n, rid):
         """Regions that share ink with this one."""
@@ -612,9 +664,6 @@ class Document:
             if self.page(n)["mode"] == "exact":
                 raise ValueError("This text uses the PDF's own font.")
             model = self.model(n, rid)
-            _, avoid = self._measured(n)
-            paint.background(self.original(n), model, avoid)   # Makes the first preview instant
-            model.glyphs
             faces = lambda m: [f for row in m.faces for f in (row if isinstance(row, list) else [row])]
             sure = model.matches[0].score >= CLOSE
             return dict(
@@ -723,7 +772,8 @@ def _label(old, new):
 
 # The hosted personal instance has a much smaller memory budget than desktops.
 _hosted = os.environ.get("GLYPHEDIT_HOSTED") == "1"
-cache = Cache(12 if _hosted else 80)            # Measurements and region models
+cache = Cache(12 if _hosted else 80)            # Measurements
+model_cache = Cache(12 if _hosted else 80)      # Regions with their letters, up to 40 MB each
 object_cache = Cache(12 if _hosted else 60)     # Parsed PDFs and thumbnails
 list_cache = Cache(5000)                       # Which pictures each page draws
 pixel_cache = Cache(2 if _hosted else 12)       # Full pages
@@ -787,7 +837,7 @@ class Store:
         with doc.lock, self.lock:
             shutil.rmtree(doc.folder)
             self.open.pop(doc_id, None)
-        for store in (cache, pixel_cache, object_cache, list_cache):
+        for store in (cache, model_cache, pixel_cache, object_cache, list_cache):
             store.drop(doc_id)
 
 

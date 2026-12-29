@@ -15,12 +15,23 @@ TURNS = {1: (1, 0, 0, 1, 0, 0), 2: (-1, 0, 0, 1, 1, 0), 3: (-1, 0, 0, -1, 1, 1),
          4: (1, 0, 0, -1, 0, 1), 5: (0, 1, 1, 0, 0, 0), 6: (0, -1, 1, 0, 0, 1),
          7: (0, -1, -1, 0, 1, 1), 8: (0, 1, -1, 0, 1, 0)}
 
-try:
-    from pillow_heif import register_heif_opener
-    register_heif_opener()
-    FORMATS = ("PNG", "JPEG", "WEBP", "HEIF")
-except ImportError:                            # HEIC is optional
-    FORMATS = ("PNG", "JPEG", "WEBP")
+FORMATS = ("PNG", "JPEG", "WEBP")
+
+
+def heif():
+    """Also read HEIC, which is optional. The browser version loads it when it is first needed."""
+    global FORMATS
+    if "HEIF" not in FORMATS:
+        try:
+            from pillow_heif import register_heif_opener
+        except ImportError:
+            return False
+        register_heif_opener()
+        FORMATS += ("HEIF",)
+    return True
+
+
+heif()
 
 
 def png(image):

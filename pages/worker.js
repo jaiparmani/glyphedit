@@ -1,39 +1,12 @@
 // Runs the Python image engine and text recognition in the browser for the static site.
 const PYODIDE = 'https://cdn.jsdelivr.net/pyodide/v0.29.0/full/'
-const ORT = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/'
-const PACKAGES = ['lzma', 'fastapi', 'numpy', 'opencv-python', 'fonttools', 'pillow', 'pillow-heif', 'pymupdf']
+const PACKAGES = ['lzma', 'fastapi', 'numpy', 'opencv-python', 'fonttools', 'pillow']
 const DOCUMENTS = '/home/pyodide/.data/documents'
-const query = self.location.search
+const small = new URLSearchParams(self.location.search).get('small') === '1'
+const query = '?v=' + (new URLSearchParams(self.location.search).get('v') ?? '')
+importScripts('download.js' + query)
 
 const tell = (text, share = null) => postMessage({ progress: { text, share } })
-
-/** Download with progress. Large files are kept in the browser's own cache between visits. */
-async function download(url, onShare) {
-  const store = await caches.open('glyphedit').catch(() => null)
-  const saved = await store?.match(url).catch(() => null)
-  if (saved) return new Uint8Array(await saved.arrayBuffer())
-  const response = await fetch(url)
-  if (!response.ok) throw Error(`Could not download ${url} (${response.status}).`)
-  const total = Number(response.headers.get('Content-Length')) || 0
-  const encoded = response.headers.get('Content-Encoding')
-  const parts = []
-  let size = 0
-  for (const reader = response.body.getReader(); ;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    parts.push(value)
-    size += value.length
-    if (total && !encoded) onShare?.(size / total)
-  }
-  const data = new Uint8Array(await new Blob(parts).arrayBuffer())
-  if (store) {
-    // Forget the same file from older builds.
-    const plain = new URL(url).pathname
-    for (const old of await store.keys()) if (new URL(old.url).pathname === plain) await store.delete(old)
-    await store.put(url, new Response(data)).catch(() => {})
-  }
-  return data
-}
 
 const file = (name) => new URL(name + query, self.location.href).href
 
@@ -58,18 +31,21 @@ async function start() {
   const shares = [0, 0]
   const report = (i) => (share) => {
     shares[i] = share
-    tell('Loading fonts…', (shares[0] + shares[1]) / 2)
+    tell('Loading the editor engine. The first visit takes longer.', .02 * shares[0] + .98 * shares[1])
   }
-  const [runtime, code, fonts, manifest] = await Promise.all([
-    loadPyodide({ indexURL: PYODIDE }),
-    download(file('engine/app.zip')), download(file('engine/fonts.tar.xz'), report(1)),
-    fetch(file('engine/manifest.json')).then((r) => r.json()),
-  ])
-  tell('Loading image tools…')
-  await runtime.loadPackage([...PACKAGES, ...manifest.wheels.map((w) => file('engine/' + w).split('?')[0])])
+  // Everything is fetched at once. Only the last steps wait for each other.
+  const tools = (async () => {
+    const [runtime, manifest] = await Promise.all([
+      loadPyodide({ indexURL: PYODIDE }), fetch(file('engine/manifest.json')).then((r) => r.json())])
+    await runtime.loadPackage([...PACKAGES, ...manifest.wheels.map((w) => file('engine/' + w).split('?')[0])])
+    return runtime
+  })()
+  let [runtime, code, fonts] = await Promise.all([
+    tools, download(file('engine/app.zip'), report(0)), download(file('engine/fonts.tar.xz'), report(1))])
   tell('Preparing fonts…')
   runtime.unpackArchive(code, 'zip')
-  runtime.FS.writeFile('/tmp/fonts.tar.xz', fonts)
+  runtime.FS.writeFile('/tmp/fonts.tar.xz', fonts, { canOwn: true })
+  code = fonts = null
   runtime.runPython(`
 import os, tarfile
 with tarfile.open("/tmp/fonts.tar.xz") as pack:
@@ -88,6 +64,7 @@ os.remove("/tmp/fonts.tar.xz")
   }
   postMessage({ persistent })
   const bridge = runtime.pyimport('bridge')
+  bridge.configure(small)
   tell(null)
   return { runtime, bridge }
 }
@@ -105,74 +82,88 @@ function save(runtime) {
 
 // Text recognition ------------------------------------------------------------------------
 
-let models
-async function loadModels() {
-  importScripts(ORT + 'ort.webgpu.min.js')
-  ort.env.wasm.wasmPaths = ORT
-  ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1
-  ort.env.logLevel = 'error'
-  const names = ['det', 'ori', 'rec'], weights = [.43, .04, .53], shares = [0, 0, 0]
-  const files = await Promise.all(names.map((name, i) => download(file(`models/${name}.onnx`), (share) => {
-    shares[i] = share
-    tell('Downloading text recognition (73 MB, once)…', shares.reduce((sum, s, k) => sum + s * weights[k], 0))
-  })))
-  tell('Starting text recognition…')
-  const open = async (providers) => {
-    const sessions = {}
-    for (const [i, name] of names.entries()) {
-      sessions[name] = await ort.InferenceSession.create(files[i], { executionProviders: providers, logSeverityLevel: 3 })
-    }
-    return sessions
+// The models run in a worker of their own, see reader.js.
+let models = null
+let graphics = true
+
+function openReader() {
+  if (models) return models
+  const worker = new Worker('reader.js' + query + (small ? '&small=1' : '') + (graphics ? '' : '&gpu=0'))
+  let waiting = null
+  const settle = (how, value) => {
+    const now = waiting
+    waiting = null
+    now?.[how](value)
   }
-  if (await navigator.gpu?.requestAdapter().catch(() => null)) {
-    try {
-      return { gpu: true, open, sessions: await open(['webgpu', 'wasm']) }
-    } catch (error) {
-      console.warn('The graphics card could not be used.', error)
-    }
+  worker.onmessage = ({ data }) => {
+    if (models?.worker !== worker) return         // Closed meanwhile
+    if (data.progress) {
+      // While the engine itself still loads, that is the more useful thing to tell.
+      if (ready) tell(data.progress.text, data.progress.share)
+    } else if (data.failed) {
+      if (!waiting) return closeReader()          // Could not even start: try afresh next time
+      settle('reject', Error(data.failed))
+    } else if (data.values) settle('resolve', data)
   }
-  return { gpu: false, open, sessions: await open(['wasm']) }
+  worker.onerror = (event) => {
+    event.preventDefault?.()
+    const lost = waiting
+    waiting = null
+    closeReader()
+    lost?.reject(Error(event.message || 'Text recognition stopped.'))
+  }
+  models = {
+    worker,
+    run: (name, dims, input) => new Promise((resolve, reject) => {
+      waiting = { resolve, reject }
+      worker.postMessage({ name, dims, input: input.buffer }, [input.buffer])
+    }),
+  }
+  return models
+}
+
+function closeReader() {
+  models?.worker.terminate()
+  models = null
 }
 
 async function readPage(engine) {
-  models ??= loadModels().catch((error) => { models = null; throw error })
-  const loaded = await models
   try {
-    await runModels(engine, loaded.sessions)
+    await runModels(engine)
   } catch (error) {
-    if (!loaded.gpu) throw error
     // Some graphics drivers fail only once a model runs.
-    console.warn('The graphics card failed. Continuing without it.', error)
-    loaded.gpu = false
-    loaded.sessions = await loaded.open(['wasm'])
-    await runModels(engine, loaded.sessions)
+    console.warn('Text recognition stopped. Trying again without the graphics card.', error)
+    closeReader()
+    graphics = false
+    await runModels(engine)
+  } finally {
+    // Reading happens once per page, while editing needs all the memory a phone has.
+    if (small) closeReader()
   }
   tell(null)
 }
 
-async function runModels({ runtime, bridge }, sessions) {
+async function runModels({ runtime, bridge }) {
   tell('Finding text…')
+  const models = openReader()
   const reader = bridge.reader
   let step = reader.advance(), lines = 0
   while (step) {
     const [name, shape, data] = step.toJs({ depth: 1 })
-    const dims = shape.toJs ? shape.toJs() : shape
+    const dims = [...(shape.toJs ? shape.toJs() : shape)]
     const view = data.getBuffer('f32')
-    const input = new ort.Tensor('float32', view.data.slice(), [...dims])
+    const input = view.data.slice()
     view.release()
     data.destroy()
     shape.destroy?.()
     step.destroy()
-    const result = await sessions[name].run({ [sessions[name].inputNames[0]]: input })
-    const output = result[sessions[name].outputNames[0]]
-    const values = await output.getData()
+    const output = await models.run(name, dims, input)
     if (name === 'rec') tell(`Reading text… ${++lines} ${lines === 1 ? 'line' : 'lines'}`)
-    const passed = runtime.toPy(values)
-    const size = runtime.toPy([...output.dims])
+    const passed = runtime.toPy(output.values)
+    const size = runtime.toPy(output.dims)
     step = reader.advance(passed, size)
     passed.destroy()
     size.destroy()
-    output.dispose?.()
   }
   reader.destroy()
 }
@@ -195,14 +186,23 @@ async function answer({ id, method, path, headers, body }) {
     buffer?.release()
     postMessage({ id, status, headers: sent.toJs(), body: bytes.buffer }, [bytes.buffer])
   }
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 5; attempt++) {
     const args = [runtime.toPy(headers), runtime.toPy(new Uint8Array(body)).tobytes()]
-    const unread = await bridge.handle(method, decodeURIComponent(url.pathname), url.search.slice(1), ...args, respond)
-    if (!unread) break
-    await readPage(engine)
+    const first = await bridge.handle(method, decodeURIComponent(url.pathname), url.search.slice(1), ...args, respond)
+    if (!first) return void (method !== 'GET' && save(runtime))
+    if (first === 'read') await readPage(engine)
+    else {
+      tell(first === 'pymupdf' ? 'Loading PDF tools…' : 'Loading image tools…')
+      await runtime.loadPackage(first)
+      bridge.provide(first)
+      tell(null)
+    }
   }
-  if (method !== 'GET') save(runtime)
+  throw Error('The request could not be answered.')
 }
+
+/** Let new requests and cancellations arrive. */
+const breathe = () => new Promise((resolve) => setTimeout(resolve))
 
 async function work() {
   if (busy) return
@@ -219,7 +219,17 @@ async function work() {
         : 'The editor engine could not load. Check your connection and reload the page.' })
       tell(null)
     }
-    await new Promise((resolve) => setTimeout(resolve))     // Let cancellations arrive
+    await breathe()
+    // Get ready for what comes next, unless something is asked for meanwhile.
+    while (ready && !queue.length) {
+      const { bridge } = await python
+      try {
+        if (!bridge.rest()) break
+      } catch (error) {
+        console.error(error)
+      }
+      await breathe()
+    }
   }
   busy = false
 }
@@ -230,6 +240,8 @@ onmessage = ({ data }) => {
     if (at >= 0) queue.splice(at, 1)
     return
   }
+  // A file is being opened, so its text will be read next. Fetch the models meanwhile.
+  if (data.method === 'POST' && !data.path.includes('/', '/api/documents'.length) && !small) openReader()
   queue.push(data)
   void work()
 }

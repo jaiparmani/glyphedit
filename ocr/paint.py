@@ -13,6 +13,7 @@ from . import registry
 from . import typography as typo
 from .catalog import CHAR_INDEX, catalog
 from .engines import fontmatch
+from .engines.inpaint import wide_blur
 from .engines.render import advances, coverage, soften, warp
 from .interfaces import Finish, Match, Placed, Style
 
@@ -897,12 +898,12 @@ def _rest(crop, alpha, ink, light=0.0):
     if clear.mean() < .03:
         clear = np.maximum(clear, (alpha < .05).astype(np.float32))
     sigma = max(4.0, .35 * crop.shape[0])
-    weight = cv2.GaussianBlur(clear, (0, 0), sigma) + 1e-4
+    weight = wide_blur(clear, sigma) + 1e-4
     usual = np.median(crop[clear > 0], 0) if clear.any() else crop.reshape(-1, 3).max(0)
-    paper = (cv2.GaussianBlur(crop * clear[..., None], (0, 0), sigma) + 1e-4 * usual) / weight[..., None]
+    paper = (wide_blur(crop * clear[..., None], sigma) + 1e-4 * usual) / weight[..., None]
     rest = crop - paper * (1 - alpha[..., None]) - ink * alpha[..., None]
     if light:                                  # The light here is not the light where it will go
-        wide = lambda m: cv2.GaussianBlur(m, (0, 0), sigma)
+        wide = lambda m: wide_blur(m, sigma)
         rest -= wide(rest * alpha[..., None]) / (wide(alpha) + .01)[..., None] * alpha[..., None]
     return rest
 

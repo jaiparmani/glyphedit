@@ -16,15 +16,19 @@ import { isDirty } from './state/session'
 import { pickAt } from './state/objects'
 import { hashDocument, hashPage, store, useStore } from './state/store'
 
+const megapixels = ([w, h]: [number, number]) => Math.round((w * h) / 1e6)
+
 export function App() {
   const doc = useStore((s) => s.doc)
   const error = useStore((s) => s.error)
   const retry = useStore((s) => s.retry)
   const retryLabel = useStore((s) => s.retryLabel)
   const busy = useStore((s) => s.busy)
+  const peek = useStore((s) => s.peek)
   const unsaved = useStore((s) => !!s.draft || (!!s.session && isDirty(s.session)))
   const input = useRef<HTMLInputElement>(null)
   const [viewport, setViewport] = useState({ w: 0, h: 0 })
+  const [small, setSmall] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [previewing, setPreviewing] = useState(false)
   const [dragging, setDragging] = useState(false)
@@ -132,7 +136,7 @@ export function App() {
         <button className="brand" onClick={() => void store.close()} title="Back to the start">
           <i aria-hidden="true">G</i> GlyphEdit
         </button>
-        <span className="name">{doc?.name ?? 'No document'}</span>
+        <span className="name">{doc?.name ?? peek?.name ?? 'No document'}</span>
         {doc && <small className="saved" role="status" data-testid="saved">{busy ? 'Working…' : unsaved ? 'Not saved yet' : 'All changes saved'}</small>}
         <ThemeButton />
         <input
@@ -176,6 +180,7 @@ export function App() {
         )}
       </div>
       {doc?.restricted && <div className="blocked" role="status"><b>View only.</b> The owner of this PDF does not allow changes. Open it with the owner password to edit.</div>}
+      {doc?.reduced && !small && <div className="blocked" role="status"><b>Opened at a smaller size.</b> This photo is {megapixels(doc.reduced)} megapixels, more than a phone can edit. Exports will be {megapixels([doc.pages[0].width, doc.pages[0].height])}. For full size, open it on a computer. <button onClick={() => setSmall(true)}>OK</button></div>}
       {doc?.blocked && <div className="blocked" role="alert"><b>This page stays as it is.</b> {doc.blocked} You can still tap any text to attach a visible correction note.</div>}
 
       {doc ? (
@@ -189,6 +194,11 @@ export function App() {
           </div>
           <Inspector />
         </main>
+      ) : peek ? (
+        <div className="opening" data-testid="opening">
+          {peek.url ? <img src={peek.url} alt={`Your picture, ${peek.name}`} /> : <span />}
+          <p role="status"><span className="spinner" aria-hidden="true" />Getting the editor ready…</p>
+        </div>
       ) : (
         <Welcome choose={choose} />
       )}

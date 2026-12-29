@@ -5,6 +5,8 @@ Needs onnxruntime and models/ (see tools/convert_models.py or build_site.sh).
 import asyncio
 import difflib
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -20,6 +22,8 @@ if not (ROOT / "models" / "rec.onnx").exists():
 import pdfs
 import photos
 from ocr import documents, registry, samples
+from ocr.catalog import DATA, catalog
+from ocr.engines import onnx
 from ocr.engines.onnx import OnnxEngine
 
 
@@ -55,8 +59,9 @@ def call(engine, store):
         data = body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else b""
         args = (method, path, "", [["content-type", kind]], data,
                 lambda *answer: answers.append(answer))
-        unread = asyncio.run(bridge.handle(*args))
-        if unread:                             # What the worker does with onnxruntime-web
+        first = asyncio.run(bridge.handle(*args))
+        assert first in (None, "read")         # Every library is there already
+        if first:                              # What the worker does with onnxruntime-web
             step = bridge.reader.advance()
             while step:
                 name, shape, value = step
@@ -110,6 +115,24 @@ def test_pictures_without_a_server(call, name):
     assert call("GET", target + "/source")[2][:4] == b"\x89PNG"
     assert call("GET", base + "/images.zip")[2][:2] == b"PK"
     assert call("POST", base + "/export", dict(format="pdf", page=0))[2][:5] == b"%PDF-"
+
+
+def test_pdf_library_waits_until_it_is_needed(tmp_path):
+    """In the browser it takes 400 MB, more than a phone can spare for a photo."""
+    catalog.ensure()                           # Measuring the fonts takes minutes, so share that
+    (tmp_path / "cache").symlink_to(DATA / "cache")
+    done = subprocess.run([sys.executable, "-c", "import late_library"], cwd=ROOT / "tests",
+                          capture_output=True, text=True, timeout=600,
+                          env=os.environ | {"GLYPHEDIT_DATA": str(tmp_path)})
+    assert done.stdout.strip().endswith("fine"), done.stderr[-2000:]
+
+
+@pytest.mark.parametrize("side", [600, 700, 1184, 1216, 1600, 4000])
+@pytest.mark.parametrize("most", [640, 704])
+def test_tiles_cover_a_page_and_overlap(side, most):
+    size, starts = onnx.spread(side, most)
+    assert size <= most and starts[0] == 0 and starts[-1] + size == side
+    assert all(a + size - b >= 2 * onnx.EDGE for a, b in zip(starts, starts[1:]))
 
 
 def test_site_contains_every_module(tmp_path):

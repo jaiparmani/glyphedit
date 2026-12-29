@@ -10,7 +10,7 @@ from PIL import Image
 
 import service
 from app import app
-from ocr import samples
+from ocr import documents, samples
 from ocr.documents import Conflict, png
 
 from conftest import find
@@ -258,3 +258,41 @@ def test_fonts_and_classic(client):
     assert client.get("/classic/").status_code == 200
     policy = client.get("/api/health").headers["content-security-policy"]
     assert "jsdelivr" not in policy or not (__import__("app").EDITOR.is_dir())
+
+
+def test_large_photos_are_made_smaller_where_memory_is_short(tmp_path, monkeypatch):
+    """Phones open a photo of 48 megapixels at 12. It stays upright, and says so."""
+    monkeypatch.setattr(documents, "WORKING", 400 * 300)
+    photo = Image.new("RGB", (800, 600), "white")
+    photo.paste((200, 0, 0), (0, 0, 200, 100))
+    turned = Image.Exif()
+    turned[0x0112] = 6                         # Taken upright: the top left goes to the top right
+    data = BytesIO()
+    photo.save(data, "JPEG", exif=turned, dpi=(300, 300), quality=95)
+    doc = documents.Store(tmp_path).create(data.getvalue(), "photo.jpg")
+    page = doc.meta["pages"][0]
+    assert (page["width"], page["height"], page["dpi"]) == (300, 400, 150)
+    assert doc.public()["reduced"] == [800, 600]
+    pixels = doc.original(0)
+    assert pixels[20, 280, 1] < 60 and pixels[20, 20, 1] > 230 and pixels[380, 280, 1] > 230
+    small = BytesIO()
+    photo.resize((400, 300)).save(small, "PNG")
+    assert documents.Store(tmp_path).create(small.getvalue(), "small.png").public()["reduced"] is None
+
+
+def test_wide_areas_are_filled_in_parts_without_seams(monkeypatch):
+    from ocr.engines import inpaint
+    rng = np.random.default_rng(3)
+    paper = np.clip(205 + rng.normal(0, 3, (200, 1200, 1)) + np.linspace(0, 25, 1200)[None, :, None],
+                    0, 255).repeat(3, 2).astype(np.uint8)
+    page, mask = paper.copy(), np.zeros((200, 1200), np.uint8)
+    for x in range(60, 1100, 90):
+        mask[80:120, x:x+50] = 255
+    page[mask > 0] = 30
+    monkeypatch.setattr(inpaint, "ROOM", 100_000)
+    parts = inpaint.TextureInpainter._parts(mask > 0)
+    assert len(parts) > 2 and all(not mask[:, p[1].start + i.start].any() for p, i in parts)
+    filled = inpaint.TextureInpainter().fill(page, mask, np.zeros_like(mask))
+    assert (filled[mask == 0] == page[mask == 0]).all()
+    assert np.abs(filled.astype(int) - paper).max() < 30
+    assert abs(filled[mask > 0].mean() - paper[mask > 0].mean()) < 2

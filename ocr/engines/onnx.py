@@ -46,16 +46,25 @@ def detect(image, tile):
     if not tile or max(h, w) <= tile:
         return (yield "det", normal(image))[0, 0]
     heat = np.zeros((h, w), np.float32)
-    starts = lambda n: [*range(0, max(1, n - tile), tile - 2 * EDGE), max(0, n - tile)]
-    for y in starts(h):
-        for x in starts(w):
-            part = image[y:y+tile, x:x+tile]
+    (tall, rows), (wide, columns) = spread(h, tile), spread(w, tile)
+    for y in rows:
+        for x in columns:
+            part = image[y:y+tall, x:x+wide]
             # Shown nothing but paper grain, the model finds text everywhere.
             seen = np.zeros(part.shape[:2], np.float32) if blank(part) else \
                 (yield "det", normal(part))[0, 0]
             top, left = EDGE if y else 0, EDGE if x else 0
-            heat[y+top:y+tile, x+left:x+tile] = seen[top:, left:]
+            heat[y+top:y+tall, x+left:x+wide] = seen[top:, left:]
     return heat
+
+
+def spread(side, most):
+    """The size of tiles up to `most` that just cover a side with their overlap, and their starts."""
+    if side <= most:
+        return side, [0]
+    count = int(np.ceil((side - 2 * EDGE) / (most - 2 * EDGE)))
+    size = int(np.ceil((side + (count - 1) * 2 * EDGE) / count / 32)) * 32
+    return size, sorted({min(i * (size - 2 * EDGE), side - size) for i in range(count)})
 
 
 def steps(image, characters, limit=4000, tile=None):

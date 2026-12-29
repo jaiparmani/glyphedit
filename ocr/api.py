@@ -101,6 +101,11 @@ class ExportIn(BaseModel):
     searchable: bool = True
 
 
+def after(later, work, *args):
+    """Do something once the answer is sent. The browser version waits for a quiet moment instead."""
+    later.add_task(work, *args)
+
+
 def install(app):
     """Attach the routes and turn domain errors into JSON answers."""
     codes = {NeedsPassword: 401, Missing: 404, Conflict: 409, Blocked: 403, ValueError: 422,
@@ -289,13 +294,16 @@ def detect(doc_id: str, n: int, later: BackgroundTasks, force: bool = False):
     # On a low-memory cloud instance, defer full-page font measurement until needed.
     if (os.environ.get("GLYPHEDIT_HOSTED") != "1" and regions
             and regions[0]["mode"] == "image" and not doc.meta["blocked"]):
-        later.add_task(doc.prepare, n)
+        after(later, doc.prepare, n)
     return dict(regions=regions, doc=doc.public())
 
 
 @router.get("/documents/{doc_id}/pages/{n}/regions/{rid}/typography")
-def typography(doc_id: str, n: int, rid: str):
-    return store.get(doc_id).typography(n, rid)
+def typography(doc_id: str, n: int, rid: str, later: BackgroundTasks):
+    doc = store.get(doc_id)
+    found = doc.typography(n, rid)
+    after(later, doc.warm, n, rid)             # The style shows at once; the rest follows
+    return found
 
 
 @router.post("/documents/{doc_id}/pages/{n}/preview")

@@ -104,6 +104,14 @@ export function Canvas({ onViewport }: { onViewport: (size: { w: number; h: numb
     held.current = { object: live, look: shapeOf(live, draft), page: without?.image ?? null, picture: source?.image ?? null }
   // After saving, the last look stays until the page itself shows the change.
   else if (!current || current.fresh) held.current = null
+  const peek = useStore((s) => s.peek)
+  const shown = !!current
+  useEffect(() => {
+    if (!shown || !peek) return
+    // The canvas draws in the next frame. Taking the picture away before that would flash.
+    const timer = setTimeout(store.peeked, 100)
+    return () => clearTimeout(timer)
+  }, [shown, peek])
   const changing = compare ? null : held.current
   const image = compare && original ? original.image : (changing?.page ?? current?.image)
 
@@ -385,6 +393,9 @@ export function Canvas({ onViewport }: { onViewport: (size: { w: number; h: numb
 
   return (
     <div className={`canvas ${mode}${marking ? ' marking' : ''}`} data-testid="stage" ref={wrapper}>
+      {peek?.url && (
+        <img className="peek" src={peek.url} alt="" style={{ left: view.x, top: view.y, width: info.width * view.scale, height: info.height * view.scale }} />
+      )}
       <Stage
         width={size.w}
         height={size.h}
