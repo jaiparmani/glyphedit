@@ -98,6 +98,18 @@ def test_grey_pages_stay_grey(pages):
     assert np.ptp(doc.current(0).astype(int), axis=2).max() == 0
 
 
+@pytest.mark.parametrize("name", ["phone", "darkpage", "blocky", "screenshot"])
+def test_marks_by_hand_find_the_true_edge(name):
+    """Not a line inside the picture, the card around it or the words below, however the mark is off."""
+    shot = printed.pair(name)[0]
+    for off in (0, -8, -4, 4, 8):
+        grow = np.array([[-off, -off], [off, -off], [off, off], [-off, off]])
+        for mark in (shot.where + grow, shot.where + (off, 0), shot.where + (0, off)):
+            spot = place.outline(shot.image, mark, True)
+            assert np.abs(np.array(spot["quad"]) - shot.where).max() < 1, (off, spot)
+            assert abs(spot["radius"] - getattr(shot, "radius", 0)) <= 2 and spot["inner"] is None, (off, spot)
+
+
 def test_no_trace_of_the_old_border(pages):
     """A picture of the paper's own colour must simply vanish, without a hairline."""
     shot, _, _ = printed.pair("magazine")
