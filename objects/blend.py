@@ -276,6 +276,9 @@ def find_dots(image, quad, soft, inks=None, noise=0.):
                    inks and [v[c] for v in inks], noise)
 
 
+FAINT = .02                                    # Weakest wave of real dots, as a share of the contrast
+
+
 def _printed_dots(tiles, powers, waves, fx, fy, radius, along):
     """Whether two waves are dots across the picture, and not a grid of lines or a pattern in it."""
     n = len(fx)
@@ -287,6 +290,10 @@ def _printed_dots(tiles, powers, waves, fx, fy, radius, along):
     rel = (tiles - low) / max(high - low, 8)
     middle = rel.mean((1, 2))
     fair = (middle > .15) & (middle < .85)     # Full ink and bare paper show no dots
+    # Dots go from paper to ink. Repeated windows, cloth or resizing leave only faint waves.
+    swing = 8 / n ** 2 * np.sqrt(np.min([powers[:, m].max(1) for m in near], 0)) / max(high - low, 8)
+    if (seen & fair).any() and np.median(swing[seen & fair]) < FAINT:
+        return False
     if fair.sum() < 1 or (seen & fair).sum() < .6 * fair.sum() or seen.mean() < .3:
         return False
     angle = np.degrees(np.arctan2(waves[0][1], waves[0][0]) - np.arctan2(along[1], along[0])) % 90
@@ -481,9 +488,15 @@ def softness(image):
     return float(np.sqrt(np.clip(np.percentile(s, 60), .09, 9)))
 
 
-def _flat(image):
-    """The share of pixels that equal the next ones exactly, as only drawn pages have."""
-    return float(((image[1:, 1:] == image[:-1, 1:]) & (image[1:, 1:] == image[1:, :-1])).all(2).mean())
+def _flat(image, quad=None):
+    """The share of pixels, outside `quad`, that equal the next ones exactly, as only drawn pages have."""
+    same = ((image[1:, 1:] == image[:-1, 1:]) & (image[1:, 1:] == image[1:, :-1])).all(2)
+    if quad is not None:
+        beside = np.ones(same.shape, np.uint8)
+        cv2.fillPoly(beside, [np.round(quad).astype(np.int32)], 0)
+        beside = cv2.erode(beside, np.ones((9, 9), np.uint8), borderValue=1) > 0
+        same = same[beside] if beside.sum() > 2000 else same[:0]
+    return float(same.mean()) if same.size else 0.
 
 
 def study(image, quad, spot=None, old=True, holes=None):
@@ -498,6 +511,8 @@ def study(image, quad, spot=None, old=True, holes=None):
     sheet = paper(image, spot["quad"] if spot else quad, holes)
     soft = spot["soft"] if spot else softness(crop)
     digital = cam.noise is None and cam.jpeg is None and _flat(crop) > .5
+    # A photo in a screenshot has grain of its own; the page beside it has none.
+    digital |= cam.jpeg is None and _flat(crop, np.asarray(quad, float) - (x0, y0)) > .85
     clean = digital or cam.noise is None and (soft is None or soft < SHARP)
     soft = .7 if soft is None else soft
     small = cv2.resize(image, None, fx=(k := min(1., 700 / max(image.shape[:2]))), fy=k,
@@ -599,6 +614,8 @@ def _inks(image, crop, corner, small, q, sheet, old, cam):
     every = crop[::2, ::2].reshape(-1, 3).astype(np.float32)
     light = every @ LUMA
     whites = np.median(every[light >= np.percentile(light, 99.6)], 0) - .8 * grain
+    if not pale and np.ptp(whites) > .1 * whites.max():  # A yellow moon is not what white looks like
+        whites = whites @ LUMA + (whites - whites @ LUMA) * .1 * whites.max() / np.ptp(whites)
     white = level if pale else whites
     if pale:
         white = _stock(image, sheet, level, grain)

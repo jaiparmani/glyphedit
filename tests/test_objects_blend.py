@@ -196,7 +196,14 @@ def test_print_dots_are_measured_exactly(name, period, angle):
         abs((np.degrees(np.arctan2(b, a)) - turn + angle + 45) % 90 - 45) < .3
 
 
-@pytest.mark.parametrize("name", ["report", "screenshot", "magazine", "matte", "poster", "blocky", "dark"])
+def test_a_photo_does_not_make_a_screenshot_look_scanned():
+    shot = printed.pair("darkshot")[0]
+    look = blend.study(shot.image, np.float32(shot.where))
+    assert look.clean and look.dots is None
+    assert np.ptp(look.white) < 1, "A yellow light in the old photo must not tint the new one"
+
+
+@pytest.mark.parametrize("name", ["report", "screenshot", "magazine", "matte", "poster", "blocky", "dark", "terrace"])
 def test_no_dots_where_none_were_printed(name):
     shot = printed.pair(name)[0]
     assert blend.find_dots(shot.image, np.asarray(shot.where, float), .8) is None
