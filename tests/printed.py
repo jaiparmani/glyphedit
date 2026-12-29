@@ -109,17 +109,33 @@ def box(x, y, w, h):
     return np.float32([[x, y], [x + w, y], [x + w, y + h], [x, y + h]])
 
 
-def newspaper(picture, period=5.2, angle=45, soft=.9):
+def newspaper(picture, period=5.2, angle=45, soft=.9, press=(0, 1)):
     """Greyscale, dots, grain, strong compression."""
     sheet = Sheet(1100, 1000, (206, 206, 206))
     sheet.text(70, 120, "Harbour Reopens", "playfairdisplay/PlayfairDisplay[wght].ttf", 84, (44,) * 3, 700)
     text(sheet, 70, 780, 5, 27, 40, (46,) * 3)
     grey = fit(picture, 760, 520) @ np.float32([.299, .587, .114]) / 255
+    grey = press[0] + (press[1] - press[0]) * grey   # Small dots never close or vanish entirely
     sheet.base[190:710, 70:830] = (48 + (206 - 48) * screen(grey, period, angle))[..., None]
     shot = sheet.finish(soft, 5, 5)
     shot.where = box(70, 190, 760, 520)
     shot = crooked(shot, -.7)
     shot.image = jpeg(cv2.cvtColor(cv2.cvtColor(shot.image, cv2.COLOR_RGB2GRAY), cv2.COLOR_GRAY2RGB), 72)
+    return shot
+
+
+def neutral(picture):
+    """A colour print on cream paper whose greys stay grey: only bare paper is cream."""
+    paper = np.float32([236, 226, 200])
+    sheet = Sheet(1000, 1100, tuple(int(v) for v in paper))
+    text(sheet, 90, 860, 5, 27, 42, (46, 40, 38))
+    x = fit(picture, 796, 576).astype(np.float32) / 255
+    light = np.clip((x.min(2, keepdims=True) - .94) / .06, 0, 1)
+    top = 226 + (paper - 226) * light
+    sheet.base[202:778, 92:888] = 38 + (top - 38) * x
+    shot = sheet.finish(.8, 3, 8)
+    shot.where = box(92, 202, 796, 576)
+    shot.image = jpeg(shot.image, 85)
     return shot
 
 
@@ -286,7 +302,8 @@ def huge(picture):
 SCENES = dict(newspaper=newspaper, magazine=magazine, matte=matte, poster=poster, blocky=blocky, dark=dark,
               screenshot=screenshot, card=card, tiny=tiny, huge=huge, report=report, copied=copied,
               coarse=lambda p: newspaper(p, 8.4, 45), fine=lambda p: newspaper(p, 3.4, 45, .6),
-              moon=blocky, backdrop=matte, night=copied, nightnews=newspaper)
+              moon=blocky, backdrop=matte, night=copied, nightnews=newspaper, neutral=neutral,
+              veryfine=lambda p: newspaper(p, 2.5, 45, .8, (.22, .92)))
 
 
 def pair(name, old=None, new=None):
@@ -303,6 +320,9 @@ def pair(name, old=None, new=None):
         cv2.circle(new, (700, 120), 60, (255, 255, 252), -1, cv2.LINE_AA)
     if name.startswith("night"):               # A dark new picture shows a bad edge best
         new = scenes.dusk(1020, 560) // 5 if new is None else new
+    if name == "neutral":
+        old = portrait(1020, 740, 1, back=(212, 213, 215)) if old is None else old
+        new = portrait(1020, 740, 2, (170, 120, 60), (150, 60, 70), (200, 202, 205)) if new is None else new
     if name == "backdrop":
         old = scenes.dusk(1020, 560) // 2 + 30 if old is None else old
         new = portrait(1020, 560, 2, back=(222, 223, 225)) if new is None else new

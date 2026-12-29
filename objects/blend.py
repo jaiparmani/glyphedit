@@ -242,7 +242,7 @@ class Dots:
         return out
 
 
-def find_dots(image, quad, soft):
+def find_dots(image, quad, soft, inks=None, noise=0.):
     """The print screen of the picture in `quad`, or None."""
     x0, y0, x1, y1 = (int(v) for v in bounds(quad))
     n = 128
@@ -272,7 +272,8 @@ def find_dots(image, quad, soft):
     if not any(waves) or sum(map(bool, waves)) == 1 and not same:  # Real screens show in most colours
         return None
     c = int(np.argmax(strength))
-    return _fitted(waves, [image[y:y+n, x:x+n, c].astype(np.float32) for y, x in spots], c, soft)
+    return _fitted(waves, [image[y:y+n, x:x+n, c].astype(np.float32) for y, x in spots], c, soft,
+                   inks and [v[c] for v in inks], noise)
 
 
 def _printed_dots(tiles, powers, waves, fx, fy, radius, along):
@@ -329,10 +330,13 @@ def _exact(plane, waves):
     return [(a, b), (-turn * b, turn * a)] if square else [(a, b), climb(c, d, force)]
 
 
-def _fitted(waves, tiles, c, soft):
+def _fitted(waves, tiles, c, soft, inks=None, noise=0.):
     """Strength, softness and copier contrast that turn the old picture's tones into its pixels."""
     low, high = np.percentile(np.stack(tiles), (1, 99))
     period = 1 / np.hypot(*waves[c][0])
+    fine = period < 4
+    if inks and fine:                          # Blurred dots show neither bare paper nor full ink
+        low, high = min(low, inks[0]), max(high, inks[1])
     n = tiles[0].shape[0]
     use = []
     for t in tiles:
@@ -342,13 +346,14 @@ def _fitted(waves, tiles, c, soft):
     if not use:
         return Dots(waves, 1., soft)
     use = use[:: max(1, len(use) // 5)][:6]
+    grain = np.random.default_rng(5).normal(0, fine * noise / max(high - low, 8), (n, n)).astype(np.float32)
     edges, box, inner = np.linspace(-.05, 1.05, 12), (0, 0, n, n), slice(12, n - 12)
     count = lambda x: np.cumsum(np.histogram(np.clip(x[inner, inner], 0, 1), edges)[0]) / (n - 24) ** 2
     levels, best = np.linspace(0, 1, 9), None
     flats = [Dots(waves).hard(np.full((48, 48), v, np.float32), (0, 0, 48, 48), c) for v in levels]
-    for contrast in (0, 5, 8, 12):
-        for more in (1., 1.4, 1.8) if contrast else (1.,):
-            for amount in ((.4, .7, 1.) if not contrast else (1.,)):
+    for contrast in (0,) if fine else (0, 5, 8, 12):  # Fine dots do not survive a copier
+        for more in (1., 1.4, 1.8) if contrast else (.6, .8, 1.) if fine else (1.,):
+            for amount in (1.,) if contrast else (.15, .3, .45, .7, 1.) if fine else (.4, .7, 1.):
                 dots = Dots(waves, amount, soft * more, contrast)
                 show = lambda hard, tone: dots.curve(_blur(tone, dots.soft) * (1 - amount) +
                                                      amount * _blur(hard, dots.soft))
@@ -356,7 +361,7 @@ def _fitted(waves, tiles, c, soft):
                 cost = .012 * (contrast > 0)
                 for x, mean in use:
                     tone = np.interp(mean, np.maximum.accumulate(means), levels).astype(np.float32)
-                    cost += np.abs(count(show(dots.hard(tone, box, c), tone)) - count(x)).mean() / len(use)
+                    cost += np.abs(count(show(dots.hard(tone, box, c), tone) + grain) - count(x)).mean() / len(use)
                 if best is None or cost < best[0]:
                     best = cost, dots
     return best[1]
@@ -406,6 +411,8 @@ class Look:
     camera: camera.Camera
     origin: tuple                              # Where the crop the camera saw begins
     dots: Dots | None = None
+    reach: tuple | None = None                 # Darkest and lightest tone of a fine print screen
+    cast: float = 1.                           # How much of the paper's tint light greys take on
     seed: int = 7
 
     @cached_property
@@ -434,6 +441,13 @@ class Look:
             y = (x @ LUMA)[..., None]
             x = x + (y - x) * self.grey
         ink, sheet = ((v / 255) ** GAMMA for v in (self.black, self.white))
+        if self.reach:
+            low, high = self.reach             # Dots cover a share of the paper
+            return ((self.black + (self.white - self.black) * (low + (high - low) * x)) * light).astype(np.float32)
+        if self.cast < 1:                      # Only bare paper has all of its tint
+            bare = np.clip((x.min(-1, keepdims=True) - .9) / .1, 0, 1)
+            even = float(self.white @ LUMA / 255) ** GAMMA
+            sheet = even + (sheet - even) * (self.cast + (1 - self.cast) * bare * bare * (3 - 2 * bare))
         out = np.power(ink + (sheet - ink) * np.power(np.maximum(x, 0), GAMMA), 1 / GAMMA) * 255
         return (out * light).astype(np.float32)
 
@@ -489,20 +503,22 @@ def study(image, quad, spot=None, old=True, holes=None):
     small = cv2.resize(image, None, fx=(k := min(1., 700 / max(image.shape[:2]))), fy=k,
                        interpolation=cv2.INTER_AREA).astype(np.float32)
     neutral = bool((image[..., 0] == image[..., 1]).all() and (image[..., 1] == image[..., 2]).all())
-    white, black, grey = _inks(image, crop, box[:2], small, q, sheet, old, cam)
+    white, black, grey, cast = _inks(image, crop, box[:2], small, q, sheet, old, cam)
     if clean:
-        white, black, grey = np.full(3, 255.), np.zeros(3), 0.
+        white, black, grey, cast = np.full(3, 255.), np.zeros(3), 0., 1.
     if neutral and not clean:
         grey, white, black = 1., np.full(3, white @ LUMA), np.full(3, black @ LUMA)
-    dots = find_dots(image, q, float(soft)) if old and not clean else None
+    dots = find_dots(image, q, float(soft), (black, white),
+                     float(cam.noise.strength.mean()) if cam.noise is not None else 0.) if old and not clean else None
     if dots:                                   # The dots themselves show the ink
         x0, y0, x1, y1 = _grow(bounds(q), -4, image.shape)
         seen = image[y0:y1:2, x0:x1:2].reshape(-1, 3).astype(np.float32)
         ink = np.percentile(seen, 2, axis=0) + (cam.noise.strength.mean() if cam.noise else 0)
         if ink @ LUMA < black @ LUMA:
             black = np.full(3, ink @ LUMA) if neutral else ink
+    reach = _reach(image, q, sheet, white, black, dots, cam) if old and not clean and grey > .5 else None
     return Look(clean, sheet, np.float32(white), np.float32(black), grey, neutral, float(soft), cam,
-                (box[0], box[1]), dots)
+                (box[0], box[1]), dots, reach, cast)
 
 
 def _odd(rgb, tint):
@@ -524,6 +540,53 @@ def _stock(image, sheet, level, grain):
     strong = (level.max() - level.min()) / max(level.max(), 1)
     pull = np.clip((strong - .14) / .12, 0, 1)  # No paper has a strong colour
     return level + (level.max() * np.float32([1, .985, .95]) - level) * pull
+
+
+def _reach(image, quad, sheet, white, black, dots, cam):
+    """The darkest and lightest tone a fine screen printed, as shares from ink to paper, or None.
+
+    Fine dots never close or vanish entirely, so a picture has neither solid ink nor bare paper.
+    """
+    period = 1 / np.hypot(*next(w for w in dots.waves if w)[0]) if dots else 0
+    fine = float(np.clip((5 - period) / 1.4, 0, 1))
+    if dots and dots.contrast or not fine:
+        return None
+    box = x0, y0, x1, y1 = _grow(bounds(quad), 0, image.shape)
+    inside = np.zeros((y1 - y0, x1 - x0), np.uint8)
+    cv2.fillPoly(inside, [np.round(quad - (x0, y0)).astype(np.int32)], 1)
+    inside = cv2.erode(inside, np.ones((13, 13), np.uint8), borderValue=0) > 0
+    if inside.sum() < 400:
+        return None
+    grey = image[y0:y1, x0:x1].astype(np.float32) @ LUMA
+    if not dots:                               # Too fine to see one by one, but rougher than the paper
+        rough = float(np.median(np.abs(grey - _blur(grey, 1.2))[inside])) * 1.48
+        usual = float(cam.noise.strength.max()) if cam.noise is not None else .5
+        if rough < 1.3 * usual + .5:
+            return None
+    calm = _blur(grey, 2.2) / (sheet.light(box) @ LUMA)
+    ink, bare = black @ LUMA, white @ LUMA
+    low, high = np.clip((np.percentile(calm[inside], (.3, 99.8)) - ink) / max(bare - ink, 1), 0, 1)
+    sure = np.clip((high - low - .25) / .25, 0, 1)  # A dull picture may not use all tones
+    low = fine * (sure * low + (1 - sure) * min(low, .15))
+    high = 1 - fine * (1 - (sure * high + (1 - sure) * max(high, .92)))
+    return (float(low), float(high)) if low > .02 or high < .98 else None
+
+
+def _cast(seen, white, tint):
+    """How much of the paper's tint the light greys of a picture show: 0 to 1."""
+    way = np.log(np.maximum(tint, .05))
+    if np.abs(way).max() < .015:
+        return 1.
+    light = seen @ LUMA
+    use = seen[(light > .55 * (white @ LUMA)) & (light < .985 * (white @ LUMA))]
+    if len(use) >= 30:
+        colour = np.log(np.maximum(use, 1) / (use @ LUMA)[:, None])
+        along = colour @ way / (way @ way)
+        off = np.abs(colour - along[:, None] * way).max(1)
+        grey = along[(off < .04) & (along > -.7) & (along < 1.4)]
+        if len(grey) > .04 * len(seen):
+            return float(np.clip(np.percentile(grey, 35), 0, 1))
+    return .5                                  # Nothing to learn from: change less
 
 
 def _inks(image, crop, corner, small, q, sheet, old, cam):
@@ -563,6 +626,7 @@ def _inks(image, crop, corner, small, q, sheet, old, cam):
     tint = np.clip(white / max(white @ LUMA, 1), .6, 1.5)
     page = float(np.percentile(_odd(_blur(small, 1.2), tint), 99.5))
     alone = 1 - np.clip((page - 11) / 10, 0, 1)
+    cast = .5 if pale else 1.
     if old:
         x0, y0, x1, y1 = box = _grow(bounds(q), 0, image.shape)
         k = min(1., 500 / max(x1 - x0, y1 - y0, 1))
@@ -577,27 +641,23 @@ def _inks(image, crop, corner, small, q, sheet, old, cam):
         seen = print_[inner if inner.sum() > 60 else mask > 0]
         if len(seen) > 30:
             high, low = np.percentile(seen, 99.6, axis=0), np.percentile(seen @ LUMA, .4)
-            if (high > white + max(7, 2 * grain)).any():
+            if high @ LUMA > white @ LUMA + max(5, 1.5 * grain):
                 # Whiter than the paper, so it is no ink on this paper: only the light counts.
                 white = np.full(3, np.clip(max(high.max(), white @ LUMA), 0, 255), np.float32)
                 black = np.minimum(black, low) * .6
             else:
-                # Bare paper inside the picture proves that it was printed on this paper. Without
-                # that, its whites may well be more neutral, so tint less.
-                share = high / np.maximum(white, 1)
-                sure = np.clip((share.min() - .88) / .08, 0, 1)
-                even = np.full(3, white @ LUMA, np.float32)
-                white = white + (even - white) * .5 * (1 - sure)
                 ink = black @ LUMA
                 if low < ink:
                     black = black * max(low, 1) / max(ink, 1)
                 elif low < ink + 45:
                     black = black + (low - ink) * .25
+            if pale:
+                cast = _cast(seen, white, white / max(white @ LUMA, 1))
             tones = np.percentile(_odd(seen, tint), 98)
             busy = np.ptp(np.percentile(seen @ LUMA, (5, 95))) > 40
             if busy:                           # A flat old picture tells nothing about the inks
                 alone = max(alone, 1 - np.clip((tones - 13) / 10, 0, 1))
-    return np.float32(white), np.float32(np.minimum(black, white * .6)), float(alone)
+    return np.float32(white), np.float32(np.minimum(black, white * .6)), float(alone), cast
 
 
 # Drawing ----------------------------------------------------------------------------------
@@ -687,6 +747,8 @@ def printed(look, art, edit, shape, box, radius=0., oval=False):
         if look.grey > .5:
             level = np.repeat((level @ LUMA)[..., None], 3, 2)
         # Ink and paper mix as the scanner stores them.
+        if look.reach:
+            level = look.reach[0] + (look.reach[1] - look.reach[0]) * level
         level = look.dots.screen(level, box)
         colour = (look.black + (look.white - look.black) * np.clip(level, -.05, 1.1)) * light
         colour = colour.astype(np.float32)
