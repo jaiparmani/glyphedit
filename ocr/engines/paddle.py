@@ -78,8 +78,7 @@ class PaddleEngine:
                 inside = lambda v: any(cv2.pointPolygonTest(w.quad.astype(np.float32), tuple(map(float, p)), False) >= 0
                                        for w in lines for p in (v.quad.mean(0), v.quad[:2].mean(0)))
                 more = [v for v in self._pass(image, text_det_box_thresh=hindi.WEAK) if not inside(v)]
-                lines += self._chosen(hindi.only(image, more))
-                lines.sort(key=lambda v: v.quad[:, 1].min())
+                lines = hindi.insert(lines, self._chosen(hindi.only(image, more)))
         steps = settle(image, lines)
         answer = None
         while True:

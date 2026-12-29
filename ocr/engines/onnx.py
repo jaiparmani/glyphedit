@@ -82,8 +82,7 @@ def steps(image, characters, limit=4000, tile=None):
         (lines if k < len(sure) else faint).append(OcrLine(text, score, upright(quad, turned)))
     lines = yield from _chosen(hindi.pick(image, lines), characters)
     if faint:
-        lines += yield from _chosen(hindi.only(image, faint), characters)
-        lines.sort(key=lambda v: v.quad[:, 1].min())
+        lines = hindi.insert(lines, (yield from _chosen(hindi.only(image, faint), characters)))
     again, answer = settle(image, lines), None
     while True:
         try:
@@ -214,26 +213,37 @@ def _give_back():
         pass
 
 
+NAMES = "det", "ori", "rec", "hindi"
+
+
 class OnnxEngine:
     """Needs the files made by tools/convert_models.py, or tools/fetch_models.py."""
     name = "paddleocr-onnx"
 
     def __init__(self):
-        self._lock, self._sessions = threading.Lock(), None
+        self._lock, self._sessions, self._characters = threading.Lock(), {}, None
 
-    def load(self):
+    def load(self, names=NAMES):
+        """The models of these names. A small server keeps no others in memory."""
         with self._lock:
-            if self._sessions is None:
-                import onnxruntime
-                options = onnxruntime.SessionOptions()
-                if HOSTED:                     # Give memory back after every page
-                    options.enable_cpu_mem_arena = options.enable_mem_pattern = False
-                self._sessions = {name: session(name, options) for name in ("det", "ori", "rec", "hindi")}
-                self._characters = characters()
-        return self._sessions
+            if HOSTED and set(self._sessions) - set(names):
+                self._sessions.clear()         # Before the others are loaded
+                _give_back()
+            for name in names:
+                if name not in self._sessions:
+                    import onnxruntime
+                    options = onnxruntime.SessionOptions()
+                    if HOSTED:                 # Give memory back after every page
+                        options.enable_cpu_mem_arena = options.enable_mem_pattern = False
+                    self._sessions[name] = session(name, options)
+            return dict(self._sessions)
+
+    def _run(self, name, value):
+        group = NAMES if not HOSTED else ("det",) if name == "det" else NAMES[1:]
+        return self.load(group)[name].run(None, {"x": value})[0]
 
     def read(self, image):
-        sessions = self.load()
+        self._characters = self._characters or characters()
         work, answer = steps(image, self._characters, *((1600, 640) if HOSTED else (4000,))), None
         while True:
             try:
@@ -242,4 +252,4 @@ class OnnxEngine:
                 if HOSTED:
                     _give_back()
                 return done.value
-            answer = sessions[name].run(None, {"x": value})[0]
+            answer = self._run(name, value)

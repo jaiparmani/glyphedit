@@ -54,6 +54,15 @@ def only(image, faint):
     return [v for v in found if shaped(v.text) and v.confidence >= CLEAR]
 
 
+def insert(lines, more):
+    """Add lines where they belong on the page, leaving the order of the others alone."""
+    for new in more:
+        top = new.quad[:, 1].min()
+        at = next((i for i, v in enumerate(lines) if v.quad[:, 1].min() > top), len(lines))
+        lines.insert(at, new)
+    return lines
+
+
 def pick(image, lines):
     """Replace the lines that hold Devanagari by their Hindi reading.
 

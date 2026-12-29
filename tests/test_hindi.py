@@ -151,3 +151,17 @@ def test_a_real_page_is_read():
     made = pages.make("hindi-dev", 9)
     found = {v.text for v in onnx.OnnxEngine().read(made.image)}
     assert len(found & {v.text for v in made.lines}) >= len(made.lines) - 1
+
+
+def test_found_titles_leave_the_order_of_other_lines_alone():
+    at = lambda text, y: OcrLine(text, 1, QUAD + [0, y])
+    lines = hindi.insert([at("left", 50), at("left 2", 90), at("right", 50)], [at("title", 0), at("end", 200)])
+    assert [v.text for v in lines] == ["title", "left", "left 2", "right", "end"]
+
+
+def test_the_server_keeps_only_the_models_in_use(monkeypatch):
+    monkeypatch.setattr(onnx, "HOSTED", True)
+    monkeypatch.setattr(onnx, "session", lambda name, options=None: name)
+    engine = onnx.OnnxEngine()
+    assert set(engine.load(("det",))) == {"det"}
+    assert set(engine.load(("ori", "rec", "hindi"))) == {"ori", "rec", "hindi"}
