@@ -199,3 +199,33 @@ def test_rough_outlines_leave_no_dots_beside_letters(rough):
         paper = cv2.dilate((word > .05).astype(np.uint8), np.ones((3, 3), np.uint8)) == 0
         assert made[paper].max() < .1
         assert np.abs(made - press.copy(word, 0, .4, seed)).max() > .2, "Outlines are still rough"
+
+
+def faxed(word, scale, how, blur=0.0, ink=20, paper=236):
+    """Black and white in low resolution, enlarged for the screen."""
+    sheet = page(34, (0, 0, 0), (255, 255, 255), lines_with(word))
+    small = cv2.resize(sheet.base, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA)[..., 0]
+    small = (small + np.random.default_rng(2).normal(size=small.shape) * 18 > 128).astype(np.float32)
+    big = cv2.resize(small, None, fx=scale, fy=scale, interpolation=how)
+    big = np.clip(cv2.GaussianBlur(big, (0, 0), blur) if blur else big, 0, 1)
+    for t in sheet.truth:
+        t.quad = t.quad * scale / 2
+    return Sample(np.repeat(np.uint8(np.round(ink + (paper - ink) * big))[..., None], 3, 2), sheet.truth)
+
+
+@pytest.mark.parametrize("scale,how,blur", [(3, cv2.INTER_NEAREST, 0), (2.3, cv2.INTER_LINEAR, 0), (2.6, cv2.INTER_CUBIC, .4)])
+def test_a_fax_enlarged_for_the_screen_keeps_its_steps(opened, scale, how, blur):
+    ideal = faxed("fjord", scale, how, blur).image
+    _, before, after = edited(opened, faxed("market", scale, how, blur), new="fjord")
+    changed = np.argwhere((before != after).any(2))
+    (y0, x0), (y1, x1) = changed.min(0), changed.max(0) + 1
+    x1 = x0 + int((x1 - x0) * .55)             # The new word; the next one is print that moved
+    ink = lambda m: (236 - m[y0:y1, x0:x1, 0].astype(np.float32)) / 216
+    new, real = ink(after), ink(ideal)
+    # Black and white points `scale` pixels apart: what is between two equal ones is as black or white.
+    greys = lambda m: ((m > .15) & (m < .85)).sum() / (m > .15).sum()
+    assert abs(greys(new) - greys(real)) < .1
+    assert .8 < new.sum() / real.sum() < 1.2
+    if how == cv2.INTER_NEAREST:
+        whole = after[:after.shape[0] // 3 * 3, :after.shape[1] // 3 * 3, 0]
+        assert (whole == whole[1::3, 1::3].repeat(3, 0).repeat(3, 1)).mean() > .999

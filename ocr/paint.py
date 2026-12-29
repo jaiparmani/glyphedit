@@ -1154,7 +1154,10 @@ def paint(image, model, text, quad, style, avoid, onto=None, changes=None, holes
         if drawn:
             ink = press.worn(ink, (x0, y0))
             new |= cv2.dilate(ink, np.ones((3, 3), np.uint8)) > .02
-        if press.smear is not None:
+            if press.cells:
+                ink = presses.enlarge(ink, press.cells, press.ragged, x0, y0)
+                new |= ink > .02
+        if drawn and (press.smear is not None or press.cells):
             colour = press.tones[0]
         patch = _lay(patch, ink, colour, press, (x0, y0), shade, rest)
         touched |= np.abs(ink) > .01
@@ -1217,7 +1220,7 @@ def _blocks(mask, x, y, jpeg, n=8):
 
 def _finish(before, patch, touched, other, press, x, y, new=True):
     """The last steps of the page's making: two tones, or compression."""
-    if press.tones:
+    if press.tones and (not press.cells or press.cells[4:6] == ("nearest", 0)):
         dark, light = press.tones
         level = ((patch - dark) @ (light - dark)) / ((light - dark) @ (light - dark))
         rng = np.random.default_rng((x, y))
@@ -1225,7 +1228,8 @@ def _finish(before, patch, touched, other, press, x, y, new=True):
         if press.smear is not None:            # Only new ink needs it: the rest comes from the page
             level = 1 - presses.copy(1 - level, press.ragged, press.smear, (x, y))[..., None]
             return np.where((touched & new)[..., None], dark * (1 - level) + light * level, patch)
-        level = level + rough / max(rough.std(), 1e-6) * press.ragged * new
+        if not press.cells:
+            level = level + rough / max(rough.std(), 1e-6) * press.ragged * new * presses.edges(1 - level)
         return np.where(touched[..., None], np.where(level[..., None] > .5, light, dark), patch)
     if press.camera.jpeg:
         made = press.camera.jpeg.apply(patch, x, y)
@@ -1323,7 +1327,13 @@ def printing(image, model, avoid):
     view = image[whole[1]:whole[3], whole[0]:whole[2]]
     press.tones = presses.two_tones(view)
     copied, specks = presses.photocopy(view) if not press.tones and not press.camera.jpeg else (False, False)
-    noise = press.camera.noise
+    noise, pair = press.camera.noise, None
+    if noise is None and (pair := presses.tones(view)) and (pair[1] - pair[0]) @ LUMA > 70:
+        if not press.tones and not press.camera.jpeg and not copied:   # The same in grey and light grey
+            way = (pair[0] - pair[1]) / ((pair[0] - pair[1]) @ (pair[0] - pair[1]))
+            copied = presses.smoothed(np.clip((view - pair[1]) @ way, 0, 1.2).astype(np.float32))
+        press.cells = presses.enlarged(image, whole, *pair)
+        copied = copied and not press.cells
     trials, total = [], np.zeros(3)
     for word in words:
         row = model.rows[word.row]
@@ -1353,6 +1363,24 @@ def printing(image, model, avoid):
         trials.append((dark, sharp, seen, paper, own, x0, y0, soft, way, shade))
     if not trials or max(t[1].max() for t in trials) < .1:
         return press
+    thick = max(1.0, _stroke(model.rows[0].line) * model.rows[0].k)
+    if press.cells:
+        dark, light = press.tones = pair
+        way, step = (dark - light) / ((dark - light) @ (dark - light)), np.sqrt(press.cells[0] * press.cells[2])
+        sx, ox, sy, oy = press.cells[:4]
+        printed = [presses._cells(np.where(t[4], (t[2] - light) @ way, 0), sx, sy, ox, oy, t[5], t[6]) for t in trials]
+        blur, gain, press.ragged = presses.ragged(
+            printed, [presses.shrink(t[1], press.cells, t[5], t[6]) for t in trials],
+            max(1.0, thick / step), (0, .3, .5, .8), (.8, .9, 1.0, 1.1, 1.25, 1.4, 1.6))
+        press.blur, press.halo = ((blur * sx) ** 2, 0.0, (blur * sy) ** 2), 0.0
+        goal = sum(float(p.sum()) for p in printed)
+
+        def missing(gain):
+            press.gain = gain
+            return abs(goal - sum(presses.coarse(press.shape(t[1]), press.cells, press.ragged, t[5], t[6]).sum()
+                                  for t in trials))
+        press.gain = float(min(gain * np.arange(.8, 1.41, .05), key=missing))
+        return press
     grain = float(np.interp(usual @ LUMA, noise.level, noise.strength)) / np.sqrt(size) if noise else 0.0
     if not press.tones:
         found = presses.fit_optics([t[:2] for t in trials], grain, noise.spectrum if noise else None)
@@ -1369,39 +1397,61 @@ def printing(image, model, avoid):
     if not press.camera.noise and max(press.blur) < .12 and not press.tones and not copied:
         press.halo = 0.0                       # A screenshot: nothing was lost and nothing added
     elif not copied:
-        press.wear = presses.wear([(t[0], press.shape(t[1])) for t in trials])
-    if press.tones or copied:
-        dark, light = press.tones or (np.zeros(3, np.float32), np.full(3, 255, np.float32))
+        press.wear = presses.wear([(t[0], press.shape(t[1])) for t in trials],
+                                  float(np.sqrt((press.blur[0] + press.blur[2]) / 2)))
+
+    def photocopied(always=False):
+        """Fit a page driven to black and white. False if its letters are as smooth as drawn ones."""
+        dark, light = press.tones or pair or (np.zeros(3, np.float32), np.full(3, 255, np.float32))
         printed = [((((t[2] - light) @ (dark - light)) > .5 * ((dark - light) @ (dark - light))) & t[4])
                    .astype(np.float32) for t in trials]
-        blur, gain, rough = presses.ragged(printed, [press.worn(t[1], (t[5], t[6])) for t in trials],
-                                           max(1.0, _stroke(model.rows[0].line) * model.rows[0].k))
-        if press.tones or specks or rough >= .1:         # A clean black and white page has smooth outlines
-            press.gain, press.ragged = gain, rough
-            press.blur, press.halo = (blur ** 2, 0.0, blur ** 2), 0.0
-            if copied:
-                press.tones, press.ragged = (dark, light), max(rough, .1)
-                greys = lambda m: ((m > .15) & (m < .85)).sum() / max((m > .15).sum(), 1)
-                goal = greys(np.concatenate([1 - (t[2][t[4]] @ LUMA) / 255 for t in trials]))
-                press.smear = min((.4, .55, .7, .9), key=lambda s: abs(goal - greys(np.concatenate(
-                    [presses.copy(press.shape(t[1]), press.ragged, s, 4).ravel() for t in trials]))))
-                goal = sum(((255 - t[2] @ LUMA) / 255)[t[4]].sum() for t in trials)
+        blur, gain, rough = presses.ragged(printed, [press.worn(t[1], (t[5], t[6])) for t in trials], thick)
+        if not press.tones and not specks and rough < .1 and not always:
+            return False                       # A clean black and white page has smooth outlines
+        press.gain, press.ragged = gain, rough
+        press.blur, press.halo = (blur ** 2, 0.0, blur ** 2), 0.0
+        if copied:
+            press.tones, press.ragged = (dark, light), rough if always else max(rough, .1)
+            greys = lambda m: ((m > .15) & (m < .85)).sum() / max((m > .15).sum(), 1)
+            level = lambda m: ((m - light) @ (dark - light)) / ((dark - light) @ (dark - light))
+            goal = greys(np.concatenate([level(t[2][t[4]]) for t in trials]))
+            press.smear = min((.4, .55, .7, .9), key=lambda s: abs(goal - greys(np.concatenate(
+                [presses.copy(press.shape(t[1]), press.ragged, s, 4).ravel() for t in trials]))))
+            goal = sum(level(t[2])[t[4]].sum() for t in trials)
 
-                def lack(gain):
-                    press.gain = gain
-                    return abs(goal - sum(presses.copy(press.shape(t[1]), press.ragged, press.smear, 4).sum()
-                                          for t in trials))
-                press.gain = min(gain * np.arange(.8, 1.31, .05), key=lack)
-            return press
-    drawn = [press.shape(t[1]) for t in trials]
+            def lack(gain):
+                press.gain = gain
+                return abs(goal - sum(presses.copy(press.shape(t[1]), press.ragged, press.smear, 4).sum()
+                                      for t in trials))
+            press.gain = min(gain * np.arange(.8, 1.31, .05), key=lack)
+        return True
+
+    if (press.tones or copied) and photocopied():
+        return press
+    shape = lambda t: press.worn(press.shape(t[1]), (t[5], t[6]))    # The gaps are part of what is seen
+    drawn = [shape(t) for t in trials]
     seen = np.concatenate([t[0][t[4]] for t in trials])
     made = np.concatenate([d.ravel() for d in drawn])
     mass = float(seen.sum()) / max(float(made.sum()), 1e-3)
     square = max(float((seen ** 2).sum()) - len(seen) * grain ** 2, 1e-3) / max(float((made ** 2).sum()), 1e-3)
     press.strength = float(np.clip(square / max(mass, .1), .9, 1.35))
     press.gain = float(np.clip(mass / press.strength, .88, 1.15))
-    made = sum(float(press.shape(t[1]).sum()) for t in trials)
+    made = sum(float(shape(t).sum()) for t in trials)
     press.strength = float(np.clip(seen.sum() / max(made, 1e-3), .9, 1.35))
+
+    def top(shapes):                           # Without most of the noise
+        soft = np.concatenate([cv2.GaussianBlur(np.float32(m), (0, 0), .8).ravel() for m in shapes])
+        return float(np.percentile(soft[soft > .3], 80)) if (soft > .3).any() else 1.0
+    if copied and press.strength > 1.2 and not press.exact and photocopied(True):
+        press.strength = 1.0                   # Thin parts were lost and thick ones grew
+        return press
+    if not press.exact:
+        # The middle of a stroke must be as dark as in print. Equal totals alone make new letters
+        # a little too dark and too thin.
+        press.strength *= float(np.clip(top([t[0] for t in trials]) / max(
+            top([shape(t) for t in trials]) * press.strength, 1e-3), .88, 1.03))
+        made = sum(float(shape(t).sum()) for t in trials) * press.strength
+        press.gain = float(np.clip(press.gain * seen.sum() / max(made, 1e-3), .88, 1.15))
     thick = _stroke(model.rows[0].line) * model.rows[0].k
     if press.camera.jpeg and total @ axis > 0 and thick < 6:    # Thick strokes show their colour
         # Halved colour bleeds out of thin strokes. All of it together still tells the ink's colour.
@@ -1424,7 +1474,7 @@ def printing(image, model, avoid):
     def proof():
         out, colour = [], usual * (1 - press.strength) + press.colour * press.strength
         for _, sharp, seen, paper, _, x, y, _, _, shade in trials:
-            shape = press.shape(sharp)
+            shape = press.worn(press.shape(sharp), (x, y))
             laid = _lay(paper, shape, colour, press, (x, y), shade)
             made = _finish(paper, laid, np.abs(shape) > .01, np.zeros(shape.shape, bool), press, x, y)
             out.append(np.clip(np.round(made), 0, 255))
