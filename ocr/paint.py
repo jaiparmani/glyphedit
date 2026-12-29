@@ -11,6 +11,7 @@ from . import geometry as geo
 from . import press as presses
 from . import registry
 from . import typography as typo
+from .camera import Jpeg
 from .catalog import CHAR_INDEX, catalog
 from .engines import fontmatch
 from .engines.render import advances, coverage, soften, warp
@@ -1163,12 +1164,12 @@ def _lay(patch, ink, colour, press, seed, shade=None, rest=None):
 TOP_UP = .45                                   # Share of the grain that moving letters smooths away
 
 
-def _blocks(mask, x, y, jpeg):
+def _blocks(mask, x, y, jpeg, n=8):
     """Grow a mask to whole blocks of the compression grid. Its corner is at page position (x, y)."""
-    top, left = (y - jpeg.y) % 8, (x - jpeg.x) % 8
+    top, left = (y - jpeg.y) % n, (x - jpeg.x) % n
     h, w = mask.shape
-    full = np.pad(mask, ((top, -(top + h) % 8), (left, -(left + w) % 8)))
-    full = full.reshape(full.shape[0] // 8, 8, -1, 8).any((1, 3)).repeat(8, 0).repeat(8, 1)
+    full = np.pad(mask, ((top, -(top + h) % n), (left, -(left + w) % n)))
+    full = full.reshape(full.shape[0] // n, n, -1, n).any((1, 3)).repeat(n, 0).repeat(n, 1)
     return full[top:top+h, left:left+w]
 
 
@@ -1187,18 +1188,30 @@ def _finish(before, patch, touched, other, press, x, y, new=True):
     if press.camera.jpeg:
         made = press.camera.jpeg.apply(patch, x, y)
         blocks = _blocks(touched, x, y, press.camera.jpeg) & ~other
+        if press.camera.noise is None:         # Flat paper comes out as flat as it went in
+            busy = np.abs(patch - cv2.blur(patch, (3, 3))).max(2) > .3
+            blocks &= _blocks(busy, x, y, press.camera.jpeg, 16 if press.camera.jpeg.halved else 8)
         return np.where(blocks[..., None], made, patch)
     return patch
 
 
+def _own(mask, avoid):
+    """What is erased, and where there is no other print. `avoid` is drawn a little wider than the
+    mask, so the rim that it adds around erased letters is not other print."""
+    return mask > 0, (avoid == 0) | (cv2.dilate(mask, np.ones((5, 5), np.uint8)) > 0)
+
+
 def _halos(image, mask, avoid, jpeg):
     """Grow an erased area over the marks that compression left around the old letters."""
-    if not jpeg or not mask.any():
+    if not mask.any():
         return mask
+    flat = _stains(image, mask, avoid, jpeg)
+    if flat is not None or not jpeg:
+        return mask if flat is None else flat
     ys, xs = np.nonzero(mask)
     x0, y0 = max(0, xs.min() - 8), max(0, ys.min() - 8)
     there = slice(y0, ys.max() + 9), slice(x0, xs.max() + 9)
-    inside, clear = mask[there] > 0, avoid[there] == 0
+    inside, clear = _own(mask[there], avoid[there])
     ring = _blocks(inside, x0, y0, jpeg) & ~inside & clear
     luma = image[there].astype(np.float32) @ LUMA
     rough = np.abs(luma - cv2.GaussianBlur(luma, (0, 0), 1.2))
@@ -1208,6 +1221,43 @@ def _halos(image, mask, avoid, jpeg):
     marks = cv2.dilate((ring & (rough > 3 * usual + 1.5)).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     out = mask.copy()
     out[there][marks & ring] = 255
+    return out
+
+
+def _stains(image, mask, avoid, jpeg):
+    """The erased area plus whole blocks of the compression, on paper of one flat colour.
+
+    There even the faintest marks show, and nothing is lost by clearing all of them. Returns None
+    for any other page. Without `jpeg` the page may still be a compressed one whose tables could
+    not be told: its marks give it away.
+    """
+    ys, xs = np.nonzero(mask)
+    x0, y0 = max(0, xs.min() - 64), max(0, ys.min() - 64)
+    there = slice(y0, ys.max() + 65), slice(x0, xs.max() + 65)
+    inside, clear = _own(mask[there], avoid[there])
+    grid = jpeg or Jpeg(75, True)
+    cell = 16 if grid.halved else 8
+    pixels = image[there].astype(np.float32)
+    calm = ~_blocks(inside | ~clear, x0, y0, grid, cell)
+    if calm.sum() < 200:
+        return None
+    paper = np.median(pixels[calm][::1 + int(calm.sum()) // 20000], 0)
+    away = np.abs(pixels - paper).max(2)
+    if (away[calm] < 1.5).mean() < .9:
+        return None
+    ring = _blocks(inside, x0, y0, grid, cell)
+    if grid.halved:                            # Enlarged colour runs one pixel into the next block
+        ring = cv2.dilate(ring.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    ring &= ~inside & clear
+    contrast = float(np.percentile(away[inside], 90))
+    if jpeg is None:                           # A clean page has nothing faint beside its letters
+        faint = (away > .5) & (away < .25 * contrast)
+        if faint[ring].mean() < max(.04, 4 * faint[calm].mean()):
+            return None
+    # Rules, icons and other things that belong to the page keep the marks around them.
+    own = _blocks(clear & ~inside & (away > max(.3 * contrast, 12)), x0, y0, grid)
+    out = mask.copy()
+    out[there][ring & ~own] = 255
     return out
 
 

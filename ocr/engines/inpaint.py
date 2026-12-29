@@ -128,6 +128,8 @@ class TextureInpainter:
         left = hole
         if self._is_drawn(image, blocked):
             out, left = self._exact(image, hole, blocked)
+        elif (paper := self._compressed(image, hole, blocked)) is not None:
+            out[hole], left = paper, hole & False
         if left.any():
             out[left] = self._copied(image.astype(np.float32), left, blocked)[left]
         return out
@@ -144,6 +146,28 @@ class TextureInpainter:
         ink = blocked.astype(np.uint8)
         near = (cv2.dilate(ink, np.ones((13, 13), np.uint8)) > cv2.dilate(ink, np.ones((3, 3), np.uint8)))
         return near.sum() > 20 and flat[near].mean() > .9
+
+    @staticmethod
+    def _compressed(image, hole, blocked):
+        """Colour of paper that was flat before compression put marks around the ink, or None."""
+        ink = cv2.dilate(blocked.astype(np.uint8), np.ones((33, 33), np.uint8)) > 0
+        far = ~ink if (~ink).sum() > 400 else ~blocked & (cv2.dilate(blocked.astype(np.uint8), np.ones((9, 9), np.uint8)) == 0)
+        near = far & _around(hole, 96)
+        if near.sum() < 200:
+            return None
+        pixels = image[near].astype(np.float32)
+        colour = np.median(pixels, 0)
+        if (np.abs(pixels - colour).max(1) < 1.5).mean() < .9:
+            return None
+        # A rule or a picture that the hole cuts through has to go on inside it.
+        away = np.where(blocked[..., None], 0, image.astype(np.float32) - colour)
+        away = np.take_along_axis(away, np.abs(away).argmax(2)[..., None], 2)[..., 0]
+        beside = _around(hole, 3)
+        for signed in (away, -away):
+            for line in ((1, 25), (25, 1)):
+                if (cv2.erode(signed, np.ones(line, np.uint8)) > 5)[beside | _around(hole, 14)].any():
+                    return None
+        return colour if (np.abs(away[beside]) > 60).sum() < 4 else None
 
     def _exact(self, image, hole, blocked):
         """Flat colours, straight gradients and rules, restored without a trace."""

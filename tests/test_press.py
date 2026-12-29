@@ -121,3 +121,25 @@ def test_only_real_wear_is_copied():
     assert press.wear([(np.roll(w, 3, 1) * .9, cv2.GaussianBlur(w, (0, 0), .6)) for w in words])[0] == 0
     worn = [w * press.holes(w.shape, .12, 2.2, (i,)) for i, w in enumerate(words)]
     assert .05 < press.wear(list(zip(worn, words)))[0] < .2
+
+
+def compressed(image, quality):
+    return cv2.imdecode(cv2.imencode(".jpg", image[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, quality])[1], 1)[..., ::-1].copy()
+
+
+SCREEN, POSTER = "opensans/OpenSans[wdth,wght].ttf", "anton/Anton-Regular.ttf"
+
+
+@pytest.mark.parametrize("size,ink,paper,font,quality", [
+    (20, (200, 204, 212), (30, 32, 38), SCREEN, 70), (20, (30, 30, 32), (255, 255, 255), SCREEN, 75),
+    (40, (250, 240, 226), (196, 34, 38), POSTER, 50), (40, (250, 240, 226), (196, 34, 38), POSTER, 85)])
+def test_no_compression_marks_stay_where_a_longer_word_was(opened, size, ink, paper, font, quality):
+    make = lambda word: page(size, ink, paper, lines_with(word), font)
+    image = lambda sheet: Sample(compressed(np.round(sheet.base).clip(0, 255).astype(np.uint8), quality), sheet.truth)
+    ideal = image(make("inn")).image
+    _, before, after = edited(opened, image(make("market")), new="inn")
+    clean = np.median(ideal.reshape(-1, 3), 0)
+    inked = lambda m, reach: cv2.dilate((np.abs(m - clean).max(2) > 40).astype(np.uint8), np.ones((reach,) * 2, np.uint8)) > 0
+    left = inked(before, 25) & ~inked(ideal, 41) & ~inked(after, 41)
+    assert left.sum() > 300
+    assert (np.abs(after[left] - clean).max(1) > 1).mean() < .005
