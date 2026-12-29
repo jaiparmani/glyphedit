@@ -33,7 +33,8 @@ LIMITS = dict(newspaper=(5.5, 3.5, .8, 1.3), magazine=(2, 1.5, .8, 1.3), matte=(
               card=(5.5, 1.2, .8, 1.3), tiny=(7.5, 3.6, .7, 1.4), screenshot=(.1, .1, .99, 1.01), report=(.1, .1, .99, 1.01),
               copied=(5.5, 3.2, .7, 1.7), coarse=(5.5, 3.3, .7, 2), fine=(6.5, 2.6, .6, 1.3), moon=(5, 3.8, .7, 1.4),
               night=(2, 1.5, .4, 1.3), nightnews=(4.2, 2, .4, 1.3),
-              veryfine=(4.5, 2, .6, 1.7), neutral=(4.2, 1.8, .7, 1.3))
+              veryfine=(4.5, 2, .6, 1.7), neutral=(4.2, 1.8, .7, 1.3),
+              leaflet=(1.5, 2, .7, 1.4), paleold=(2.5, 2.5, .8, 1.3))
 
 
 @pytest.mark.parametrize("name", LIMITS)
@@ -96,6 +97,51 @@ def test_grey_pages_stay_grey(pages):
     h, w = shot.image.shape[:2]
     doc.objects.add(0, "image", [[w - 220, 20], [w - 20, 20], [w - 20, 170], [w - 220, 170]], key)
     assert np.ptp(doc.current(0).astype(int), axis=2).max() == 0
+
+
+def test_no_sliver_of_the_old_picture(pages):
+    """A dark tree cut by an edge that is not quite straight leaves nothing, but marks nearby stay."""
+    shot, _, _ = printed.pair("orchard")
+    q, marks = shot.where, np.zeros(shot.image.shape[:2], np.uint8)
+    at = lambda t, down: tuple(int(v) for v in np.round(q[3] * (1 - t) + q[2] * t + (0, down)))
+    cv2.line(marks, at(.1, 30), at(.7, 30), 1, 2)
+    cv2.line(marks, at(.85, 0), at(.85, 40), 1, 2)  # Starts at the picture and goes on
+    shot.image[marks > 0] = 30
+    doc, o, (_, shown), _ = swap(shot, np.full((840, 1280, 3), (244, 240, 230), np.uint8))
+    level = np.median(shot.image[20:80, 20:-20].reshape(-1, 3), 0)
+    around = inside(shown.shape, q, 9) & (cv2.dilate(marks, np.ones((7, 7), np.uint8)) == 0)
+    assert ((level - shown).max(2)[around] > 40).sum() == 0
+    kept = (marks > 0) & ~inside(shown.shape, q, 10)
+    assert kept.sum() > 800 and np.abs(shown.astype(int) - shot.image)[kept].max() < 6
+
+
+def loose(image, where, period=5.8, angle=30):
+    """The share of a dot print that is not in its regular waves."""
+    x, y = np.int32(np.mean(where, 0))
+    part = image[y-240:y+240, x-240:x+240].astype(np.float32).mean(2)
+    f = np.fft.fftfreq(96)
+    fy, fx = np.meshgrid(f, f, indexing="ij")
+    size, radius, turn = 1 / period, np.hypot(fx, fy), np.arctan2(fy, fx) - np.radians(angle)
+    band = (radius > .55 * size) & (radius < 1.3 * size)
+    off = np.hypot(radius * np.cos(np.round(turn / (np.pi / 2)) * np.pi / 2 - turn) - size,
+                   radius * np.sin(np.round(turn / (np.pi / 2)) * np.pi / 2 - turn))
+    window, out = np.outer(np.hanning(96), np.hanning(96)), []
+    for i in range(0, 480, 96):
+        for j in range(0, 480, 96):
+            t = part[i:i+96, j:j+96]
+            power = np.abs(np.fft.fft2((t - t.mean()) * window)) ** 2
+            out.append(power[band & (off > 2.6 / 96)].sum() / power[band].sum())
+    return float(np.mean(out))
+
+
+def test_worn_copies_lose_dots_at_random(pages):
+    shot, ideal, new = printed.pair("recopied")
+    _, _, (_, shown), _ = swap(shot, new)
+    got, true = loose(shown, shot.where), loose(ideal.image, shot.where)
+    assert .7 * true < got < 1.4 * true, (got, true)
+    shot, ideal, new = printed.pair("copied")  # A clean copy keeps its regular dots
+    _, _, (_, shown), _ = swap(shot, new)
+    assert loose(shown, shot.where) < loose(ideal.image, shot.where) + .05
 
 
 @pytest.mark.parametrize("name", ["phone", "darkpage", "blocky", "screenshot"])

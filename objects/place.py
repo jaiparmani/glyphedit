@@ -180,6 +180,8 @@ def _line_inside(view, inner, wide):
     if min(out.sum(), into.sum()) < 20:
         return False
     a, b = view[out], view[into]
+    if np.abs(a.mean(0) - b.mean(0)).max() < 2 and .7 < (a[:, 0].std() + .3) / (b[:, 0].std() + .3) < 1.4:
+        return True                            # The same print dots or texture on both sides
     return bool(np.abs(np.median(a, 0) - np.median(b, 0)).max() < 1.5 and
                 (np.abs(b - np.median(a, 0)).max(1) < 2).mean() > .5)
 
