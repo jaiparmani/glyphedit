@@ -78,9 +78,10 @@ To replace a single word in the image itself, use the approximate edit instead. 
 
 It differs from the version you run yourself:
 
-- **First visit.** It downloads the engine, the fonts (12 MB) and, when you first open an image, the recognition models (73 MB). The browser keeps them for later visits. Program files come from the jsDelivr CDN.
-- **Fonts.** Only the 309 bundled font faces are matched, because a web page cannot read the fonts installed on your computer.
+- **First visit.** It downloads the engine, the fonts (18 MB) and, when you first open an image, the recognition models (81 MB). The browser keeps them for later visits. Program files come from the jsDelivr CDN.
+- **Fonts.** Only the 408 bundled font faces are matched, because a web page cannot read the fonts installed on your computer.
 - **Storage.** Documents are kept in this browser's own storage. Clearing site data deletes them, and only one open tab can save.
+- **Phones.** Photos over 12 megapixels are opened at a smaller size, and reading is slower than on a computer.
 - **Recognition.** Text is located on a copy of at most 1600 pixels, so very small print on a large scan can be missed.
 
 After starting the app once, `sh build_site.sh` creates `_site/`, which any static host can serve. Set `PYTHON` to use another interpreter. The recognition models are not in the main branch: the script takes them from the `gh-pages` branch, and `tools/convert_models.py` makes them again from the PaddleOCR originals. The first build takes about two minutes, mostly for the web fonts.
@@ -89,7 +90,7 @@ After starting the app once, `sh build_site.sh` creates `_site/`, which any stat
 
 The main editor accepts files up to 100 MB, 80 megapixels and 200 pages, and works in 8 bits per channel. The classic editor accepts 20 MB per PDF, page dimensions up to 14,400 points. Pages over 2,200 points are previewed and compared at reduced resolution. The exact editor keeps letter, pair and word spacing, alignment (left, right, centred, justified, table columns), underlines, strike-throughs, highlights, links and dotted leaders. In a paragraph, words that no longer fit move on to the next lines, but the paragraph never gains a line. Letters missing from the font are taken from another subset of the same font in the file. Otherwise a stand-in is offered for those letters only. Fonts without an embedded program can render differently across viewers.
 
-Joining scripts (such as Arabic and Devanagari) can be shortened or rearranged only where no new letter shapes are needed. Text that would run into its neighbours, or off the page, is refused with a message that says how much to shorten it. Paragraphs do not flow across columns or pages. Signed and restricted PDFs are refused. In a scan with invisible recognised text, that text follows the edit on export. This tool is unsuitable for secure redaction. Only edit files and fonts you have permission to use.
+In scans and pictures, Hindi is read, matched and edited like English, also in mixed lines. In the text of PDFs, joining scripts (such as Arabic and Devanagari) can be shortened or rearranged only where no new letter shapes are needed. Text that would run into its neighbours, or off the page, is refused with a message that says how much to shorten it. Paragraphs do not flow across columns or pages. Signed and restricted PDFs are refused. In a scan with invisible recognised text, that text follows the edit on export. This tool is unsuitable for secure redaction. Only edit files and fonts you have permission to use.
 
 ## Tests
 

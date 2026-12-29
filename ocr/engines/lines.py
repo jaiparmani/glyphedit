@@ -3,6 +3,7 @@ import numpy as np
 
 from .. import geometry as geo
 from ..interfaces import OcrLine
+from ..shaping import shaped
 
 
 SURE = .97                                     # Lines below this are read a second time
@@ -28,7 +29,7 @@ def settle(image, lines):
     A generator: yields a crop to recognise, receives (text, score) and returns the lines.
     """
     for i, line in enumerate(lines):
-        if line.confidence > SURE:
+        if line.confidence > SURE or shaped(line.text):    # Hindi was settled by hindi.pick
             continue
         crop = geo.rectify(image, line.quad)
         for turned in (False, True):
@@ -60,14 +61,17 @@ def ordered(lines):
     return out
 
 
-def join(image, lines):
+def join(image, lines, hindi=False):
     """Reunite one line that was detected as overlapping pieces, by reading it again.
 
-    A generator: yields a crop to recognise, receives (text, score) and returns the lines.
+    A generator: yields a crop to recognise, receives (text, score) and returns the lines. Pieces
+    with Hindi need the recogniser that knows it, so they are only joined when `hindi` is set.
     """
     i = 0
     while i < len(lines):
         for j in range(i + 1, len(lines)):
+            if (shaped(lines[i].text) or shaped(lines[j].text)) != hindi:
+                continue
             quad = _shared(lines[i], lines[j])
             if quad is None:
                 continue

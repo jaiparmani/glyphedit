@@ -124,7 +124,7 @@ def test_the_server_image_installs_what_the_desktop_does_except_paddle():
     root = Path(__file__).parent.parent
     lines = lambda name: {v for v in (root / name).read_text().split() if v}
     assert {v for v in lines("requirements.txt") if not v.startswith("paddle")} == \
-        {v for v in lines("requirements-hosted.txt") if not v.startswith("onnxruntime")}
+        lines("requirements-hosted.txt")
 
 
 @pytest.mark.parametrize("size", [(640, 480), (800, 800), (1600, 1184), (1184, 1600), (832, 2016)])

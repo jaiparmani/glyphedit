@@ -61,7 +61,23 @@ def reading(results):
     return [f"  character accuracy       {100*(1 - total('errors')/total('chars')):.2f}% ({total('errors')} errors in {total('chars')})",
             f"  word accuracy            {100*(1 - total('word_errors')/total('words')):.2f}% ({total('word_errors')} errors in {total('words')})",
             f"  lines in reading order   {100*good/max(1, pairs):.1f}% ({good}/{pairs})",
+            *by_script(results),
             f"  time per page            median {np.median([r['seconds'] for r in results]):.2f} s"]
+
+
+def by_script(results):
+    """Hindi, mixed and English lines apart, on pages that have them."""
+    rows = [l for r in results for l in r.get("lines", [])]
+    if not any(l[0] != "english" for l in rows):
+        return []
+    out = []
+    for name in ("hindi", "mixed", "english"):
+        chars, errors, words, wrong = np.sum([l[1:] for l in rows if l[0] == name] or [[0] * 4], 0)
+        if chars:
+            exact = [l[2] == 0 for l in rows if l[0] == name]
+            out.append(f"    {name:8} lines       characters {100*(1-errors/chars):.2f}%, "
+                       f"words {100*(1-wrong/words):.2f}%, whole lines {share(exact)}")
+    return out
 
 
 def exporting(results):

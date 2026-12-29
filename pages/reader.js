@@ -3,7 +3,7 @@
 const ORT = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/'
 const query = new URLSearchParams(self.location.search)
 const small = query.get('small') === '1'
-const NAMES = ['det', 'ori', 'rec'], WEIGHTS = [.43, .04, .53]
+const NAMES = ['det', 'ori', 'rec', 'hindi'], WEIGHTS = [.38, .04, .48, .1]
 importScripts('download.js' + self.location.search)
 
 const tell = (text, share = null) => postMessage({ progress: { text, share } })
@@ -22,11 +22,11 @@ async function graphics() {
 }
 
 const ready = (async () => {
-  const shares = [0, 0, 0]
+  const shares = NAMES.map(() => 0)
   const [card] = await Promise.all([graphics(), ...NAMES.map(async (name, i) => {
     const data = await download(file(name), (share) => {
       shares[i] = share
-      tell('Downloading text recognition (73 MB, once)…', shares.reduce((sum, s, k) => sum + s * WEIGHTS[k], 0))
+      tell('Downloading text recognition (81 MB, once)…', shares.reduce((sum, s, k) => sum + s * WEIGHTS[k], 0))
     })
     // Phones read each model from the browser's cache when its turn comes.
     if (!small) files[name] = data

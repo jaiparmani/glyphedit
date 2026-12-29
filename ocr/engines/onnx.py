@@ -12,6 +12,7 @@ import numpy as np
 
 from ..catalog import ROOT
 from ..interfaces import OcrLine
+from . import hindi
 from .lines import settle, upright
 
 MODELS = Path(os.environ.get("GLYPHEDIT_MODELS", ROOT / "models"))
@@ -68,7 +69,10 @@ def spread(side, most):
 
 
 def steps(image, characters, limit=4000, tile=None):
-    """Read a page. Text is detected at up to `limit` pixels on the long side."""
+    """Read a page. Text is detected at up to `limit` pixels on the long side.
+
+    `characters` lists the alphabet of each recogniser, "rec" and "hindi".
+    """
     h, w = image.shape[:2]
     scale = min(1.0, limit / max(h, w))
     if min(h, w) * scale < 64:
@@ -77,42 +81,62 @@ def steps(image, characters, limit=4000, tile=None):
     small = cv2.resize(image, size, interpolation=cv2.INTER_AREA if scale < .5
                        else cv2.INTER_LINEAR)
     heat = yield from detect(small, tile)
-    lines = []
-    for quad in in_order(boxes(heat, w, h)):
+    lines, faint = [], []
+    sure, weak = boxes(heat, w, h)
+    for k, quad in enumerate(in_order(sure) + weak):
         crop = cut(image, quad)
         flip = (yield "ori", normal(cv2.resize(crop, (160, 80))))[0]
         turned = bool(flip[1] > flip[0])
-        text, score = yield from recognise(np.rot90(crop, 2) if turned else crop, characters)
-        lines.append(OcrLine(text, score, upright(quad, turned)))
-    again = settle(image, lines)
-    answer = None
+        text, score, _ = yield from recognise(np.rot90(crop, 2) if turned else crop, characters)
+        (lines if k < len(sure) else faint).append(OcrLine(text, score, upright(quad, turned)))
+    lines = yield from _chosen(hindi.pick(image, lines), characters)
+    if faint:
+        lines = hindi.insert(lines, (yield from _chosen(hindi.only(image, faint), characters)))
+    again, answer = settle(image, lines), None
     while True:
         try:
             crop = again.send(answer)
         except StopIteration as done:
             return done.value
-        answer = yield from recognise(crop, characters)
+        answer = (yield from recognise(crop, characters))[:2]
 
 
-def recognise(crop, characters):
+def _chosen(work, characters):
+    answer = None
+    while True:
+        try:
+            name, crop = work.send(answer)
+        except StopIteration as done:
+            return done.value
+        answer = yield from recognise(crop, characters, name)
+
+
+def recognise(crop, characters, name="rec"):
+    """Returns the text, its certainty and (character, certainty, place from 0 to 1) of each letter."""
     h, w = crop.shape[:2]
     wide = min(3200, int(np.ceil(48 * w / h)))
     small = cv2.resize(crop, (max(1, wide), 48)).astype(np.float32)[:, :, ::-1] / 127.5 - 1
     padded = np.zeros((1, 3, 48, max(320, wide)), np.float32)
     padded[0, :, :, :wide] = small.transpose(2, 0, 1)
-    odds = (yield "rec", padded)[0]
+    odds = (yield name, padded)[0]
     best, sure = odds.argmax(1), odds.max(1)
     keep = (best != 0) & np.r_[True, best[1:] != best[:-1]]     # CTC: 0 is blank
-    text = "".join(characters[i - 1] for i in best[keep]).strip()
-    return text, float(sure[keep].mean()) if keep.any() else 0.0
+    known = characters[name]
+    place = (np.flatnonzero(keep) + .5) * padded.shape[3] / len(best) / wide
+    letters = [(known[i - 1], float(p), min(1.0, float(x))) for i, p, x in zip(best[keep], sure[keep], place)]
+    text = "".join(c for c, _, _ in letters).strip()
+    return text, float(sure[keep].mean()) if keep.any() else 0.0, letters
 
 
 def boxes(heat, width, height):
-    """Quads around the detected blobs, in page pixels (differentiable binarisation)."""
+    """Quads around the detected blobs, in page pixels (differentiable binarisation).
+
+    Returns the clear ones, and long ones that are too faint for anything but Hindi.
+    """
     contours, _ = cv2.findContours((heat > THRESHOLD).astype(np.uint8), cv2.RETR_LIST,
                                    cv2.CHAIN_APPROX_SIMPLE)
     scale = np.array([width / heat.shape[1], height / heat.shape[0]])
-    found = []
+    found, faint = [], []
     for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:1000]:
         centre, size, angle = cv2.minAreaRect(contour)
         if min(size) < 3:
@@ -123,7 +147,8 @@ def boxes(heat, width, height):
         part = heat[y0:y1, x0:x1]
         mask = np.zeros(part.shape, np.uint8)
         cv2.fillPoly(mask, [(corners - (x0, y0)).astype(np.int32)], 1)
-        if cv2.mean(part, mask)[0] < KEEP:
+        clear = cv2.mean(part, mask)[0]
+        if clear < (hindi.WEAK if max(size) > 4 * min(size) else KEEP):
             continue
         # The model finds the middle of each line; grow it back to the full letters.
         grow = size[0] * size[1] * GROW / (2 * (size[0] + size[1]))
@@ -132,8 +157,8 @@ def boxes(heat, width, height):
         left, right = quad[:2], quad[2:]
         left, right = left[np.argsort(left[:, 1])], right[np.argsort(right[:, 1])]
         quad = np.array([left[0], right[0], right[1], left[1]]) * scale
-        found.append(np.clip(np.round(quad), 0, (width, height)))
-    return found
+        (found if clear >= KEEP else faint).append(np.clip(np.round(quad), 0, (width, height)))
+    return found, faint
 
 
 def in_order(quads):
@@ -161,10 +186,34 @@ def cut(image, quad):
 
 
 def characters():
-    return (MODELS / "characters.txt").read_text("utf-8").split("\n") + [" "]
+    main = (MODELS / "characters.txt").read_text("utf-8").split("\n") + [" "]
+    return {"rec": main, "hindi": hindi.characters()}
 
 
-def _give_back():
+def session(name, options=None):
+    import onnxruntime
+    options = options or onnxruntime.SessionOptions()
+    options.log_severity_level = 3
+    return onnxruntime.InferenceSession(str(MODELS / f"{name}.onnx"), options,
+                                        providers=["CPUExecutionProvider"])
+
+
+class HindiReader:
+    """The Devanagari recogniser alone, beside an engine that runs its models differently."""
+
+    def __init__(self):
+        self._model, self._known = session("hindi"), {"hindi": hindi.characters()}
+
+    def __call__(self, crop):
+        work = recognise(crop, self._known, "hindi")
+        _, value = next(work)
+        try:
+            work.send(self._model.run(None, {"x": value})[0])
+        except StopIteration as done:
+            return done.value
+
+
+def give_back():
     """Return freed memory to the system. Linux otherwise keeps it, and small servers run out."""
     try:
         import ctypes
@@ -173,34 +222,49 @@ def _give_back():
         pass
 
 
+NAMES = "det", "ori", "rec", "hindi"
+
+
 class OnnxEngine:
-    """Needs `pip install onnxruntime` and the files made by tools/convert_models.py."""
+    """Needs the files made by tools/convert_models.py, or tools/fetch_models.py."""
     name = "paddleocr-onnx"
 
     def __init__(self):
-        self._lock, self._sessions = threading.Lock(), None
+        self._lock, self._sessions, self._characters = threading.Lock(), {}, None
 
-    def load(self):
+    def load(self, names=("det",) if HOSTED else NAMES):
+        """The models of these names. A small server keeps no others in memory."""
         with self._lock:
-            if self._sessions is None:
-                import onnxruntime
-                options = onnxruntime.SessionOptions()
-                if HOSTED:                     # Give memory back after every page
-                    options.enable_cpu_mem_arena = options.enable_mem_pattern = False
-                self._sessions = {name: onnxruntime.InferenceSession(
-                    str(MODELS / f"{name}.onnx"), options, providers=["CPUExecutionProvider"])
-                    for name in ("det", "ori", "rec")}
-                self._characters = characters()
-        return self._sessions
+            if HOSTED and set(self._sessions) - set(names):
+                self._sessions.clear()         # Before the others are loaded
+                give_back()
+            for name in names:
+                if name not in self._sessions:
+                    import onnxruntime
+                    options = onnxruntime.SessionOptions()
+                    if HOSTED:                 # Give memory back after every page
+                        options.enable_cpu_mem_arena = options.enable_mem_pattern = False
+                    self._sessions[name] = session(name, options)
+            return dict(self._sessions)
+
+    def _run(self, name, value):
+        # Hindi joins the other recognisers only on pages that may need it.
+        group = NAMES
+        if HOSTED:
+            group = ("det",) if name == "det" else \
+                NAMES[1:] if name == "hindi" or "hindi" in self._sessions else ("ori", "rec")
+        return self.load(group)[name].run(None, {"x": value})[0]
 
     def read(self, image):
-        sessions = self.load()
+        self._characters = self._characters or characters()
         work, answer = steps(image, self._characters, *((1600, 640) if HOSTED else (4000,))), None
         while True:
             try:
                 name, value = work.send(answer)
             except StopIteration as done:
                 if HOSTED:
-                    _give_back()
+                    with self._lock:
+                        self._sessions.clear()  # Half of all the memory in use between pages
+                    give_back()
                 return done.value
-            answer = sessions[name].run(None, {"x": value})[0]
+            answer = self._run(name, value)

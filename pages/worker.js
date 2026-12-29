@@ -147,7 +147,7 @@ async function runModels({ runtime, bridge }) {
   tell('Finding text…')
   const models = openReader()
   const reader = bridge.reader
-  let step = reader.advance(), lines = 0
+  let step = reader.advance(), lines = 0, checking = false
   while (step) {
     const [name, shape, data] = step.toJs({ depth: 1 })
     const dims = [...(shape.toJs ? shape.toJs() : shape)]
@@ -158,7 +158,9 @@ async function runModels({ runtime, bridge }) {
     shape.destroy?.()
     step.destroy()
     const output = await models.run(name, dims, input)
-    if (name === 'rec') tell(`Reading text… ${++lines} ${lines === 1 ? 'line' : 'lines'}`)
+    if (name === 'hindi' && !checking) tell('Checking the script of each line…')
+    checking ||= name === 'hindi'
+    if (name === 'rec' && !checking) tell(`Reading text… ${++lines} ${lines === 1 ? 'line' : 'lines'}`)
     const passed = runtime.toPy(output.values)
     const size = runtime.toPy(output.dims)
     step = reader.advance(passed, size)

@@ -1,4 +1,5 @@
 """Apply edits to a page: erase old ink, then place kept, reused and new words."""
+import os
 from collections import Counter
 from functools import cached_property
 from dataclasses import dataclass, field, replace
@@ -10,6 +11,7 @@ import numpy as np
 from . import geometry as geo
 from . import press as presses
 from . import registry
+from . import shaping
 from . import typography as typo
 from .catalog import CHAR_INDEX, catalog
 from .engines import fontmatch
@@ -17,6 +19,7 @@ from .engines.inpaint import wide_blur
 from .engines.render import advances, coverage, soften, warp
 from .interfaces import Finish, Match, Placed, Style
 
+HOSTED = os.environ.get("GLYPHEDIT_HOSTED") == "1"
 SPRITE = 3.0                                   # Sprite pixels per rectified pixel
 
 
@@ -105,6 +108,11 @@ def _baseline(row, size):
     """Baseline that best explains where the words sit, in region pixels."""
     values = []
     for word in row.words:
+        if shaping.shaped(word.text):
+            _, _, _, top, bottom, _ = shaping.measure(word.text, word.face)
+            if np.isfinite(top):
+                values += [word.top + size * top, word.bottom + size * bottom]
+            continue
         table = catalog.metrics[catalog.row[word.face.id]]
         known = [CHAR_INDEX[c] for c in word.text if c in CHAR_INDEX]
         if known:
@@ -118,7 +126,8 @@ def identify(lines, others=(), top=5):
 
     Returns matches, best first. The `faces` of a match list the font of every word, by line.
     """
-    matcher, fonts = registry.get("fonts"), catalog.ensure().fonts
+    matcher = registry.get("fonts")
+    fonts = catalog.offered(any(isinstance(v, typo.Line) and shaping.shaped(v.text) for v in lines))
     known = [matcher.read(line, fonts) if isinstance(line, typo.Line) else line for line in lines]
     readings = [r for r in known if r]
     if not readings:
@@ -390,7 +399,7 @@ def harvest(image, model, neighbours):
                         continue
                     ratio = style.size / size
                     table = catalog.metrics[catalog.row[face.id]]
-                    ends = [v for w in words for ids in [[CHAR_INDEX[c] for c in w.text
+                    ends = [v for w in words if not shaping.shaped(w.text) for ids in [[CHAR_INDEX[c] for c in w.text
                                                           if c in CHAR_INDEX]] if ids
                             for v in (w.top + size * table[ids, 3].max(),
                                       w.bottom + size * table[ids, 4].min())]
@@ -448,7 +457,7 @@ def _cut(image, quad, word, pad, scale, sag):
 def _size(row, table):
     top, bottom, y = [], [], []
     for word in row.words:
-        ids = [CHAR_INDEX[c] for c in word.text if c in CHAR_INDEX]
+        ids = [CHAR_INDEX[c] for c in word.text if c in CHAR_INDEX and not shaping.shaped(word.text)]
         if ids:
             top += [table[ids, 3].max(), table[ids, 4].min()]
             y += [word.top, word.bottom]
@@ -627,31 +636,33 @@ def _token(text, source, same, change, hidden, near, model, style, renderer):
     return Token(text, _extent(text, font, style), style, font, source, None, None, lead, rise=rise)
 
 
+def _edges(text, font):
+    """White space the font leaves before and after a word, in em units."""
+    if shaping.shaped(text):
+        advance, left, right = shaping.measure(text, font)[:3]
+        return float(np.nan_to_num(left)), float(np.nan_to_num(advance - right))
+    table = catalog.metrics[catalog.row[font.id]]
+    first, last = CHAR_INDEX.get(text[0]), CHAR_INDEX.get(text[-1])
+    before = table[first, 1] if first is not None else 0
+    after = table[last, 0] - table[last, 2] if last is not None else 0
+    return float(np.nan_to_num(before)), float(np.nan_to_num(after))
+
+
 def _lead(text, font, style):
-    index = CHAR_INDEX.get(text[0])
-    bearing = catalog.metrics[catalog.row[font.id]][index, 1] if index is not None else 0
-    return float(np.nan_to_num(bearing)) * style.size * style.stretch
+    return _edges(text, font)[0] * style.size * style.stretch
 
 
 def _extent(text, font, style):
     """Ink width of a word: its advance without the white space at either end."""
-    index = CHAR_INDEX.get(text[-1])
-    table = catalog.metrics[catalog.row[font.id]]
-    tail = table[index, 0] - table[index, 2] if index is not None else 0
-    advance = (advances(text, font)[-1] * style.size +
-               max(0, len(text) - 1) * style.letter_spacing) * style.stretch
-    return advance - _lead(text, font, style) - \
-        float(np.nan_to_num(tail)) * style.size * style.stretch
+    before, after = _edges(text, font)
+    return ((advances(text, font)[-1] - before - after) * style.size +
+            shaping.gaps(text) * style.letter_spacing) * style.stretch
 
 
 def _bearings(left, right, a_font, b_font, a_style, b_style):
     """White space the fonts leave after one word and before the next."""
-    a, b = CHAR_INDEX.get(left[-1]), CHAR_INDEX.get(right[0])
-    one, two = (catalog.metrics[catalog.row[f.id]] for f in (a_font, b_font))
-    after = one[a, 0] - one[a, 2] if a is not None else 0
-    before = two[b, 1] if b is not None else 0
-    return float(np.nan_to_num(after)) * a_style.size * a_style.stretch + \
-        float(np.nan_to_num(before)) * b_style.size * b_style.stretch
+    return _edges(left, a_font)[1] * a_style.size * a_style.stretch + \
+        _edges(right, b_font)[0] * b_style.size * b_style.stretch
 
 
 class _Spacer:
@@ -838,6 +849,8 @@ def background(image, model, avoid):
         mask = _halos(image, mask, avoid, presses.study(image, avoid).jpeg)
         ys, xs = np.nonzero(mask)
         reach = int(max(40, 2 * model.style.size))   # Room to look for clean paper
+        if HOSTED:                             # Around a huge letter this would be most of the page
+            reach = min(reach, 160)
         a, b = max(0, xs.min() - reach), max(0, ys.min() - reach)
         c, d = min(image.shape[1], xs.max() + reach), min(image.shape[0], ys.max() + reach)
         there = slice(b, d), slice(a, c)
@@ -1368,7 +1381,10 @@ def printing(image, model, avoid):
 def _supported(token):
     """Refuse letters the font can not draw, rather than leave boxes or gaps."""
     table = catalog.metrics[catalog.row[token.font.id]]
-    missing = sorted({c for c in token.text if c not in CHAR_INDEX or np.isnan(table[CHAR_INDEX[c], 0])})
+    if shaping.shaped(token.text):
+        missing = shaping.missing(token.text, token.font)
+    else:
+        missing = sorted({c for c in token.text if c not in CHAR_INDEX or np.isnan(table[CHAR_INDEX[c], 0])})
     if missing:
         raise ValueError(f"{token.font.family} has no {' '.join(missing[:8])}. Choose another font.")
 

@@ -10,7 +10,7 @@ sh run.sh                                              # the app, on port 8765
 cd frontend && npx tsc --noEmit && npx vitest run
 cd frontend && npx playwright test                     # needs `npm run build` first
 cd frontend && sh e2e/firefox-in-docker.sh             # Firefox does not start on recent macOS
-.venv/bin/python benchmarks/run.py type --split dev    # also: ocr, export
+.venv/bin/python benchmarks/run.py type --split dev    # also: ocr, export; hindi-dev, hindi-heldout
 sh build_site.sh                                       # the static site, in _site/
 .venv/bin/python showcase/build.py && .venv/bin/python showcase/page.py
 ```
@@ -21,7 +21,7 @@ sh build_site.sh                                       # the static site, in _si
 - Never guess text. A second reading must be surer and not shorter. Never swap a font without saying so.
 - Never log the text of documents.
 - Use synthetic documents only. Do not commit anyone's files.
-- Tune on `dev`. The `heldout` split is only for measuring; do not look at its pages to fix things.
+- Tune on `dev` and `hindi-dev`. The `heldout` and `hindi-heldout` splits are only for measuring; do not look at their pages to fix things.
 - List low-resolution and noisy pages apart from clean ones.
 - `showcase/site/index.html` is written by `showcase/page.py`. Its pictures must be real output.
 - `tests/test_objects.py::test_large_document_is_quick` has a time limit and can fail on a busy computer. Run it alone before you worry.
