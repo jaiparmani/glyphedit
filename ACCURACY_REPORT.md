@@ -35,7 +35,7 @@ Reading is clearly better here than on the held-out pages, so the rules fit thes
 
 ## Hindi and mixed pages
 
-Synthetic pages in Devanagari, with English words and numbers mixed in. 60 `hindi-dev` pages (Noto Sans Devanagari, Martel, Hind, Eczar) were used while working. 60 `hindi-heldout` pages use other fonts (Mukta, Noto Serif Devanagari, Laila, Yantramanav, Poppins) and other wording. They were measured once, after the code was finished. Before this work no Hindi line was read.
+Synthetic pages in Devanagari, with English words and numbers mixed in. 60 `hindi-dev` pages (Noto Sans Devanagari, Martel, Hind, Eczar) were used while working. 60 `hindi-heldout` pages use other fonts (Mukta, Noto Serif Devanagari, Laila, Yantramanav, Poppins) and other wording. Nothing was tuned on them. Reading was measured once, after the code was finished; fonts and edits again after merging `main`. Before this work no Hindi line was read.
 
 | Held-out | Clean | Rough |
 |---|---|---|
@@ -48,16 +48,16 @@ Synthetic pages in Devanagari, with English words and numbers mixed in. 60 `hind
 | Bold or regular (line) | 99.6% | 84.4% |
 | Median size error | 0.50% | 1.32% |
 | Median baseline error | 0.13 px | 0.22 px |
-| Edited word, likeness to a fresh print | 0.904 | 0.898 |
-| Edits with over 15% too much or too little ink | 4.3% | 7.7% |
+| Edited word, likeness to a fresh print | 0.900 | 0.883 |
+| Edits with over 15% too much or too little ink | 4.3% | 11.5% (3 of 26) |
 
-Development pages, clean and rough: 99.2% and 98.7% of characters, 96.6% and 93.4% of words, the right family first in every line.
+Development pages, clean and rough: 99.2% and 98.7% of characters, 96.6% and 93.4% of words, the right family first in 99.3% and 100% of lines.
 
 171 of 690 held-out lines are not exact. In 39 of them the only fault is a dash “–” read as “-”, in 23 only the dot under a letter (ज़ read as ज), in 3 only a space. Rough pages are few (13), so their numbers are uncertain.
 
 The server and browser settings (up to 1600 px, tiles of 640 px) read 98.71% of characters and 93.7% of words on clean held-out pages, 97.89% and 90.8% on rough ones.
 
-**English is unchanged.** On the English pages, the numbers for fonts and reading above were measured again with Hindi included and are the same: 99.67% and 99.75% of characters, 97.9% and 98.4% of words, 99.6% and 98.8% right family. Fonts chosen on the development pages did not change in a single line. The second recogniser adds about a tenth to the processor time of reading a page, which is within the noise of the measurement.
+**English is unchanged.** On held-out pages, `main` with and without Hindi chose the same font for every word and made every edit the same. Reading gives the same numbers as above: 99.67% and 99.75% of characters, 97.9% and 98.4% of words. The second recogniser adds about a tenth to the processor time of reading a page, which is within the noise of the measurement.
 
 ## Office fonts
 
@@ -93,7 +93,7 @@ Eight hard photographs and scans, read with real OCR and only bundled fonts. The
 | Save an edit | 0.01 s | 0.01 s |
 | Page picture visible while text is read | up to 65 s | 0.1 s |
 | Peak memory, matching and editing | 535 MB | 483 MB |
-| Peak memory of the server container with OCR (Intel image, emulated) | 1,484 MB, two pages | 911 MB, six pages, limit 1 GB. With Hindi: 951 MB, six pages, four of them Hindi |
+| Peak memory of the server container with OCR (Intel image, emulated) | 1,484 MB, two pages | 911 MB, six pages, limit 1 GB. With Hindi: 949 MB, six pages, four of them Hindi |
 
 Matching does more work than before and is slower on later lines. That is the price of the accuracy above.
 
