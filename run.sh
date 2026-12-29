@@ -40,6 +40,14 @@ if ! cmp -s requirements.txt .venv/installed.txt; then
     cp requirements.txt .venv/installed.txt
 fi
 
+# The Devanagari recogniser, 8 MB. The other models are downloaded by PaddleOCR.
+if [ ! -f models/hindi.onnx ]; then
+    .venv/bin/python tools/fetch_models.py models hindi.onnx || {
+        echo "Could not download text recognition. The first run needs an internet connection." >&2
+        exit 1
+    }
+fi
+
 # Build the editor when its sources change.
 sources=$(cat frontend/package-lock.json frontend/index.html $(find frontend/src -type f | sort) | cksum)
 if [ "$(cat frontend/dist/.sources 2>/dev/null)" != "$sources" ]; then

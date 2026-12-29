@@ -2,6 +2,7 @@
 import numpy as np
 
 from . import geometry as geo
+from . import shaping
 from . import typography as typo
 from .catalog import CHARS, catalog
 
@@ -26,9 +27,10 @@ def straighten(image, lines):
     """Rebuild each OCR box from its ink, along a direction the page agrees on."""
     found = []
     for line in lines:
-        result = typo.refine(image, line.quad)
+        hindi = shaping.shaped(line.text)
+        result = typo.refine(image, line.quad, hindi)
         if result is not None:
-            again = typo.refine(image, geo.bound(result[0], result[1]))
+            again = typo.refine(image, geo.bound(result[0], result[1]), hindi)
             result = again if again and (again[3] or not result[3]) else result
         found.append(result)
     angle = lambda d: np.degrees(np.arctan2(d[1], d[0]))
@@ -145,10 +147,14 @@ def build(image, lines):
         return [], None
     quads, sags, vanishing = straighten(image, lines)
     regions, looks = [], []
-    typical = np.nanmedian(catalog.ensure().metrics[:, :, 0], 0)
+    rows = [catalog.row[f.id] for f in catalog.offered()]
+    typical = np.nanmedian(catalog.metrics[rows][:, :, 0], 0)
     widths = dict(zip(CHARS, typical))
     for i, (line, quad, sag) in enumerate(zip(lines, quads, sags)):
         m = typo.measure(image, quad, line.text, sag)
+        if shaping.shaped(line.text):
+            widths |= {c: shaping.measure(c, catalog.hindi())[0] for t in line.text.split()
+                       if shaping.shaped(t) for c in shaping.clusters(t) if c not in widths}
         fixed = typo.restore_spaces(m, widths)
         if fixed != line.text:
             line.text = fixed
@@ -190,6 +196,11 @@ def _body(line):
     words = [w for w in line.words if len(w.text) > 1] or line.words
     if not words:
         return line.height
+    if shaping.shaped(line.text):              # Signs above and below decide the height
+        ends = np.array([shaping.measure(w.text, catalog.hindi())[3:5] for w in words])
+        if np.isfinite(ends).any():
+            return (max(w.bottom for w in words) - min(w.top for w in words)) / \
+                (np.nanmax(ends[:, 0]) - np.nanmin(ends[:, 1]))
     up = any(c.isupper() or c.isdigit() or c in "bdfhklt" for w in words for c in w.text)
     down = any(c in "gjpqy" for w in words for c in w.text)
     tall = max(w.bottom for w in words) - min(w.top for w in words)

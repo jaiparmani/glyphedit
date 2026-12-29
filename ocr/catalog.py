@@ -18,7 +18,7 @@ logging.getLogger("fontTools").setLevel(logging.ERROR)
 ROOT = Path(__file__).resolve().parent.parent
 BUNDLED = ROOT / "fonts"
 DATA = Path(os.environ.get("GLYPHEDIT_DATA", ROOT / ".data"))
-VERSION = 5
+VERSION = 6
 EM = 256                                       # Size at which glyphs are measured
 CHARS = [chr(c) for c in (*range(33, 127), *range(161, 384))] + list("–—‘’“”„…•€™")
 CHAR_INDEX = {c: i for i, c in enumerate(CHARS)}
@@ -28,6 +28,9 @@ WEIGHTS = {300: "Light", 400: "Regular", 500: "Medium", 600: "SemiBold", 700: "B
 EQUIVALENTS = {"Tinos": "Times New Roman", "Arimo": "Arial", "Cousine": "Courier New",
                "Courier Prime": "Courier New", "Carlito": "Calibri", "Caladea": "Cambria",
                "Gelasio": "Georgia"}
+# Bundled for their Devanagari. Their Latin letters resemble other fonts (Yantramanav has Roboto's),
+# so they are not offered on pages without Hindi.
+FOR_HINDI = {"Hind", "Mukta", "Martel", "Laila", "Yantramanav", "Tiro Devanagari Hindi", "Eczar"}
 FIELDS = 6                                     # advance, x0, x1, top, bottom, area (em units)
 
 
@@ -113,7 +116,7 @@ def inspect(job):
                         "Italic" if italic else ""])) or "Regular"
                 key = f"{os.path.basename(path)}|{index}|{family}|{shown}|{axes}"
                 font = Font(hashlib.sha1(key.encode()).hexdigest()[:12], path, index, family,
-                            shown, heavy, italic, source, axes)
+                            shown, heavy, italic, source, axes, 0x915 in cmap and 0x93f in cmap)
                 handle = load(font, EM)
                 table = np.full((len(CHARS), FIELDS), np.nan, np.float32)
                 for i, char in enumerate(CHARS):
@@ -208,6 +211,15 @@ class Catalog:
         self.by_id = {f.id: f for f in fonts}
         self.row = {f.id: i for i, f in enumerate(fonts)}
         self.italic = np.array([f.italic for f in fonts])
+
+    def offered(self, hindi=False):
+        """Fonts to compare print with."""
+        return [f for f in self.ensure().fonts if hindi or f.family not in FOR_HINDI]
+
+    def hindi(self):
+        """An ordinary Devanagari font, for the usual widths and heights of letters."""
+        able = [f for f in self.ensure().fonts if f.devanagari and f.weight == 400 and not f.italic]
+        return next((f for f in able if f.family == "Noto Sans Devanagari"), able[0])
 
     def get(self, font_id):
         font = self.ensure().by_id.get(font_id)

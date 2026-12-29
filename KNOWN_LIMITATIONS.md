@@ -1,7 +1,9 @@
 # Known limitations
 
 ## Reading
-- **Hindi and other non-Latin scripts are not read in scans.** The Devanagari fonts are bundled, but recognition is set to English and new letters are drawn without the shaping Hindi needs. PDFs with real Hindi text can be opened; changing that text is untested.
+- **Hindi is read less surely than English.** On held-out pages 94% of words are right when clean and 90% when rough. Common faults: a dash “–” read as “-”, a missing dot (ज़ read as ज), and lost signs above or below letters in small print. Check the text before you rely on it.
+- **Other scripts are not read.** Gujarati, Punjabi and Bengali look similar enough that a line may come out as wrong Hindi. Such lines are marked “Unsure”. Marathi, Nepali and Sanskrit use the same letters but were not tested.
+- In Hindi lines, a number printed in Devanagari digits can come out in Western digits with the same value, or the reverse.
 - On held-out pages 98% of words are read correctly, below the 99% goal. An old-style “0” can be read as “o”, and widely spaced capitals can get spaces between the letters. Check the text before you rely on it; **Misread?** corrects it.
 - Handwriting, strong motion blur and very small text are not supported.
 - Confidence is known per line, not per letter.
@@ -12,7 +14,11 @@
 - Rough surfaces such as wood can show a slightly smoother patch where taller old letters were.
 - Lines that bend more than once are treated as one curve.
 
+- In a Hindi line, one font family is matched for the whole line. If the English words in it were set in another family, changed English words can look slightly different.
+- On low-resolution Hindi scans, bold or regular is right for 84% of lines, and 3 of 26 test edits came out over 15% too light or too dark.
+
 ## PDFs
+- Hindi in the real text of a PDF can only be shortened or rearranged where no new letter shapes are needed. The Hindi work covers scans and pictures.
 - Text inside nested graphics (form XObjects), in unusual encodings, on signed pages or along a slope can be seen but not rewritten.
 - When a letter is missing from the PDF's own font, the whole line is set in the full font you agree to.
 - If a scan already has a hidden text layer, that layer keeps the old wording.

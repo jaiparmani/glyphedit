@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 
 from . import geometry as geo
+from .shaping import clusters, shaped
 
 
 @dataclass
@@ -291,9 +292,9 @@ def scan_line(image, quad, sag=0.0, pad_share=.25, target=44, most=3.0):
     return crop, alpha, ink, paper, scale, pad, second and second[1]
 
 
-def refine(image, quad):
+def refine(image, quad, hindi=False):
     """Find the true baseline direction and ink outline of a detected line."""
-    found, close = _outline(image, quad, .25), _outline(image, quad, .1)
+    found, close = _outline(image, quad, .25, hindi), _outline(image, quad, .1, hindi)
     if found is None or close is None:
         return found or close
     # The wider margin can take in the table behind a photographed page and mistake it for paper.
@@ -303,7 +304,20 @@ def refine(image, quad):
     return close if apart > .15 * geo.size(quad)[1] else found
 
 
-def _outline(image, quad, margin):
+def _headline(mask, height):
+    """Points (x, y) along the bar that Hindi letters hang from, where there is one."""
+    found, step = [], max(4, int(height * .5))
+    for a in range(0, mask.shape[1] - step, step):
+        rows = mask[:mask.shape[0] * 3 // 5, a:a + 2 * step].mean(1)    # Never below the middle
+        top = int(np.argmax(rows))
+        if rows[top] > .85:
+            near = slice(max(0, top - 3), top + 4)
+            bar = np.where(rows[near] > .5 * rows[top], rows[near], 0)
+            found.append((a + step, float((np.arange(near.start, near.start + len(bar)) * bar).sum() / bar.sum())))
+    return np.array(found, float).reshape(-1, 2)
+
+
+def _outline(image, quad, margin, hindi=False):
     _, alpha, _, _, scale, pad, _ = scan_line(image, quad, pad_share=margin)
     height = geo.size(quad)[1] * scale
     _, mask, stats = clean(alpha, pad * scale, height)
@@ -312,10 +326,12 @@ def _outline(image, quad, margin):
     big = stats[stats[:, 3] > .3 * height]
     slope = sag = 0.0
     width = geo.size(quad)[0] * scale
-    reliable = width > 4 * height and len(big) >= 5
+    # Signs below Hindi letters make their lower ends uneven, so its headline shows the direction.
+    points = _headline(mask, height) if hindi else \
+        np.stack([big[:, 0] + big[:, 2] / 2, big[:, 1] + big[:, 3]], 1).astype(float)
+    reliable = width > 4 * height and len(points) >= 5
     if reliable:
-        x = big[:, 0] + big[:, 2] / 2
-        y = (big[:, 1] + big[:, 3]).astype(float)
+        x, y = points.T
         i, j = np.triu_indices(len(x), 1)
         far = np.abs(x[i] - x[j]) > width * .2
         if far.any():
@@ -365,6 +381,11 @@ def _bend(x, y, slope, base, height):
     return float(b + a * (left + right)), float(sag)
 
 
+def letters_of(token):
+    """The letters of a word as they take up room: signs of Hindi belong to their letter."""
+    return clusters(token) if shaped(token) else list(token)
+
+
 def split_words(mask, tokens):
     """Column ranges of each token, found from the widest gaps in the ink."""
     columns = np.flatnonzero(mask.any(0))
@@ -373,6 +394,7 @@ def split_words(mask, tokens):
     left, right = int(columns[0]), int(columns[-1]) + 1
     if len(tokens) == 1:
         return [(left, right)]
+    tokens = [letters_of(t) for t in tokens]
     jumps = np.flatnonzero(np.diff(columns) > 1)
     gaps = [(columns[k] + 1, columns[k + 1]) for k in jumps]
     if len(gaps) >= len(tokens) - 1:
@@ -520,7 +542,8 @@ def restore_spaces(line, advances):
             out.append(token)
             continue
         # Match the ink before each gap, without the gaps, with the letters it must hold.
-        total = np.cumsum([advances.get(c, .55) for c in token])
+        letters = letters_of(token)
+        total = np.cumsum([advances.get(c, .55) for c in letters])
         solid = end - start - sum(b - a for a, b in wide)
         cuts, lost = set(), 0
         # Letters carry a little white on both sides, which each piece of ink lacks at its ends.
@@ -530,11 +553,12 @@ def restore_spaces(line, advances):
             place = (a - start - lost) / unit + white * (k + 1)
             lost += b - a
             j = int(np.argmin(np.abs(total[:-1] - place))) + 1
-            if abs(total[j-1] - place) > .3 or token[j-1] in TIGHT and token[j] in TIGHT:
+            if abs(total[j-1] - place) > .3 or letters[j-1] in TIGHT and letters[j] in TIGHT or \
+                    letters[j] in "।॥":
                 continue
             cuts.add(j)
-        at = [0, *sorted(cuts), len(token)]
-        out.append(" ".join(token[i:j] for i, j in zip(at, at[1:])))
+        at = [0, *sorted(cuts), len(letters)]
+        out.append(" ".join("".join(letters[i:j]) for i, j in zip(at, at[1:])))
     fixed = " ".join(out).split()
     if len(fixed) == len(tokens):
         return line.text
@@ -542,7 +566,7 @@ def restore_spaces(line, advances):
     mask = np.zeros(line.alpha.shape, bool)
     mask[:, spans[0][0]:spans[-1][1]] = line.alpha[:, spans[0][0]:spans[-1][1]] > .4
     seen = np.array([b - a for a, b in split_words(mask, fixed)], float)
-    due = np.array([sum(advances.get(c, .55) for c in t) for t in fixed]) - .08
+    due = np.array([sum(advances.get(c, .55) for c in letters_of(t)) for t in fixed]) - .08
     ratio = seen / due
     off = np.abs(ratio / np.median(ratio) - 1) * np.minimum(due, 2)
     return " ".join(fixed) if (off < .5).all() else line.text
@@ -550,7 +574,7 @@ def restore_spaces(line, advances):
 
 def small_caps(line):
     """True when capitals after the first letter of each word are printed smaller."""
-    if not line.text.isupper() or sum(c.isalpha() for c in line.text) < 4:
+    if shaped(line.text) or not line.text.isupper() or sum(c.isalpha() for c in line.text) < 4:
         return False
     votes = []
     for word in line.words:

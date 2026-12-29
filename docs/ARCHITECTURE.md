@@ -23,7 +23,8 @@ ocr/
   layout.py            OCR lines -> words, lines, paragraphs
   typography.py        Ink, colour, baseline, spacing, blur and grain measurement
   catalog.py           Installed + bundled fonts, disk-cached metrics
-  engines/             paddle.py, onnx.py, fontmatch.py, inpaint.py, render.py
+  shaping.py           Joins Hindi letters with HarfBuzz, and measures and draws them
+  engines/             paddle.py, onnx.py, hindi.py, fontmatch.py, inpaint.py, render.py
   standin.py           A full font for PDFs that lack a letter
   review.py            Corrections, batch edits, reset, notes
   journal.py           Logs without document text
@@ -52,6 +53,14 @@ tests/                 Fixtures, unit, API and visual regression tests
 4. **Typography, on demand.** The region is rectified. Every catalogue font is ranked by the word widths it predicts, then the best are drawn and compared with the scan word by word. The top five distinct families are returned with size, baseline and spacing solved for each.
 5. **Reconstruct.** Only ink pixels are masked. A smooth background is filled in and texture is copied from nearby clean pixels.
 6. **Render.** Text is drawn at 4x in rectified space, blurred and grained to match the scan, then warped through the quad's homography.
+
+### Hindi
+
+- The main recogniser does not know Devanagari and is confidently wrong about it: it reads “Weekend योजना” as “Weekend”. So `ocr/engines/hindi.py` shows every line to a second recogniser, PP-OCRv5 for Devanagari. A line is replaced only if Devanagari letters are found with enough certainty. Below 90% it is marked “Unsure”.
+- That recogniser confuses 45 and ४५ and is weaker in English, so numbers and English words in a Hindi line are read again by the main one. The second reading must be surer and not shorter, and can never change the value of a number.
+- The detector is less sure of large Hindi titles. Weaker finds are kept only if they clearly read as Hindi.
+- Letters are joined with HarfBuzz (`uharfbuzz`), which also runs in the browser. A letter and its signs count as one unit for spacing and word gaps. The direction of a line comes from the bar its letters hang from.
+- Fonts that are only there for Hindi are not offered for English lines, so English matching is unchanged.
 
 ### Photographs
 
@@ -93,6 +102,7 @@ An exact edit adds a PDF revision. An image edit changes `edits`. Undo and redo 
 
 - The worker loads Pyodide and calls the same `/api` routes through a small ASGI bridge, so both versions share one implementation.
 - `ocr/engines/onnx.py` holds recognition as a generator that yields each model input and receives the output. ONNX Runtime drives it directly in Python. In the browser the worker drives it, because model calls there are asynchronous: a request that needs an unread page stops with `Unread`, the worker runs the models, and the request runs again.
+- HarfBuzz comes as a wheel for the Python inside Pyodide, next to the other packages in `engine/`.
 - Documents live in IndexedDB. A Web Lock lets only one tab save.
 - Fonts are measured at build time. The editor loads each face as a small web font, while the engine uses the complete files.
 

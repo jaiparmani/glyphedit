@@ -18,6 +18,7 @@ import numpy as np
 
 from ..catalog import CHAR_INDEX, catalog
 from ..interfaces import Match
+from ..shaping import clusters, gaps, measure, shaped
 
 STRETCH_COST = 3.0                             # Loss per word of letters that are not as designed
 EASED = 4.0                                    # Extra loss when sizes had to be ignored
@@ -66,7 +67,7 @@ class SynthesisMatcher:
 
     def _group(self, fonts):
         """Rows of the metrics table for each family."""
-        key = (id(catalog.metrics), len(fonts))
+        key = (id(catalog.metrics), tuple(f.id for f in fonts))
         if self._key != key:
             groups = {}
             for font in fonts:
@@ -267,7 +268,7 @@ class _Table:
 
     def __init__(self, line):
         self.where = [i for i, w in enumerate(line.words)
-                      if w.text and all(c in CHAR_INDEX for c in w.text)
+                      if w.text and (shaped(w.text) or all(c in CHAR_INDEX for c in w.text))
                       and w.x1 - w.x0 > 1 and w.bottom - w.top > 1]
         self.length = len(line.words)
         self.words = [line.words[i] for i in self.where]
@@ -276,6 +277,14 @@ class _Table:
         metrics = catalog.metrics
         extent, top, bottom, area = [], [], [], []
         for word in self.words:
+            if shaped(word.text):              # Letters join, so whole words are measured
+                rows = np.array([measure(word.text, f) if f.devanagari else (np.nan,) * 6
+                                 for f in catalog.fonts])
+                extent.append(rows[:, 2] - rows[:, 1])
+                top.append(rows[:, 3])
+                bottom.append(rows[:, 4])
+                area.append(rows[:, 5])
+                continue
             glyphs = metrics[:, [CHAR_INDEX[c] for c in word.text]]
             pen = np.concatenate([np.zeros((len(metrics), 1)),
                                   np.cumsum(glyphs[:, :, 0], 1)[:, :-1]], 1)
@@ -284,12 +293,12 @@ class _Table:
             bottom.append(glyphs[:, :, 4].min(1))
             area.append(glyphs[:, :, 5].sum(1))
         self.extent, self.top, self.bottom, self.area = map(np.stack, (extent, top, bottom, area))
-        self.gaps = np.array([len(w.text) - 1 for w in self.words], float)
+        self.gaps = np.array([gaps(w.text) for w in self.words], float)
         self.width = np.array([w.x1 - w.x0 for w in self.words])
         self.y0 = np.array([w.top for w in self.words])
         self.y1 = np.array([w.bottom for w in self.words])
         self.ink = np.array([w.alpha.sum() / line.scale ** 2 for w in self.words])
-        self.weight = np.sqrt([len(w.text) for w in self.words]) / 2
+        self.weight = np.sqrt([len(clusters(w.text)) for w in self.words]) / 2
         lean = np.array([_lean(w) for w in self.words])[:, None]
         # Upright words are not set in italic, nor the other way round.
         self.slant = SLANT * np.clip(np.where(catalog.italic, -lean, lean) / .15, 0, 1)

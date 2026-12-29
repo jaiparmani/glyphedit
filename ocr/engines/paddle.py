@@ -6,6 +6,8 @@ import cv2
 import numpy as np
 
 from ..interfaces import OcrLine
+from ..shaping import shaped
+from . import hindi
 from .lines import settle, upright
 
 # Use cached models without asking a model host whether it is reachable.
@@ -51,7 +53,7 @@ class PaddleEngine:
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._model = self._reader = None
+        self._model = self._reader = self._hindi = None
 
     def load(self):
         with self._lock:
@@ -60,6 +62,9 @@ class PaddleEngine:
                 self._model = PaddleOCR(
                     use_doc_orientation_classify=False, use_doc_unwarping=False,
                     use_textline_orientation=True, **_pipeline_options(), **_inference_options())
+                if not _hosted():
+                    from .onnx import HindiReader
+                    self._hindi = HindiReader()
         return self._model
 
     def read(self, image):
@@ -67,6 +72,13 @@ class PaddleEngine:
         # The overlap re-reader loads a second recognizer; keep one model in the cloud.
         if _hosted():
             return [v for v in lines if v.text and v.confidence > .3]
+        if self._hindi:
+            lines = self._chosen(hindi.pick(image, lines))
+            if any(shaped(v.text) for v in lines):     # Look again for faint Hindi lines
+                inside = lambda v: any(cv2.pointPolygonTest(w.quad.astype(np.float32), tuple(map(float, p)), False) >= 0
+                                       for w in lines for p in (v.quad.mean(0), v.quad[:2].mean(0)))
+                more = [v for v in self._pass(image, text_det_box_thresh=hindi.WEAK) if not inside(v)]
+                lines = hindi.insert(lines, self._chosen(hindi.only(image, more)))
         steps = settle(image, lines)
         answer = None
         while True:
@@ -75,11 +87,20 @@ class PaddleEngine:
             except StopIteration as done:
                 return done.value
 
-    def _pass(self, image):
+    def _chosen(self, work):
+        answer = None
+        while True:
+            try:
+                name, crop = work.send(answer)
+            except StopIteration as done:
+                return done.value
+            answer = self._hindi(crop) if name == "hindi" else (*self._recognise(crop), None)
+
+    def _pass(self, image, **options):
         model = self.load()
         image, scale = _ocr_input(image)
         with self._lock:                       # The predictor is not thread-safe
-            result = model.predict(np.ascontiguousarray(image[:, :, ::-1]))[0]
+            result = model.predict(np.ascontiguousarray(image[:, :, ::-1]), **options)[0]
         lines = []
         # On a page without text the pipeline stops early and leaves some of these out.
         texts = result.get("rec_texts") or []

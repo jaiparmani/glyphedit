@@ -229,7 +229,7 @@ def _loss(shapes, font, chars):
 
 def suggest(data, n, target, letters):
     """Returns (font, whether it is the same typeface, its size, width and stroke for this text)."""
-    fonts = catalog.ensure().fonts
+    fonts = catalog.offered()
     able = [f for f in fonts if _draws(f, letters) and not (
         f.axes and f.style.split()[0] in ("Display", "Condensed"))]
     bundled = [f for f in able if f.source == "bundled"]

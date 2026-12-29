@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-29
+
+### Hindi
+- Hindi and mixed Hindi and English lines in scans are read, matched to a font and edited, in the desktop, server and browser versions.
+- The script is chosen for every line. English lines are read as before.
+- Letters are joined properly in new text, with HarfBuzz. A font without the letters is refused with a message.
+- Added seven free Devanagari typefaces: Hind, Mukta, Martel, Laila, Yantramanav, Tiro Devanagari Hindi and Eczar.
+- Hindi identity, bank and official documents are recognised and not editable, like English ones.
+- The server keeps only the recognition models it is using in memory.
+
 ## 2026-12-27
 
 ### Typefaces and drawing

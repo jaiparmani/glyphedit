@@ -26,6 +26,7 @@ class Font:
     italic: bool
     source: str                     # "system" or "bundled"
     axes: dict | None = None        # Variation settings, for variable fonts
+    devanagari: bool = False        # Has the letters of Hindi
 
     def public(self):
         return dict(id=self.id, family=self.family, style=self.style, weight=self.weight,
