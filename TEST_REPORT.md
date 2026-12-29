@@ -11,7 +11,7 @@ An Apple silicon Mac, busy with other work.
 | Chromium, WebKit, iPhone and iPhone landscape (emulated) | Before merging `main`: 63 passed, 14 skipped, 1 WebKit test failed, which then passed three times out of three alone. After: Chromium and iPhone, 36 passed, “find and replace” ran out of time |
 | Firefox, in Linux | 18 passed, 6 skipped. Before, while benchmarks were running, one test ran out of time |
 | Built site, a Hindi page read and edited | Works in Chromium |
-| Server image with a limit of 1 GB | Six pages read, edited and exported, four of them Hindi. No failed request, 949 MB peak |
+| Server image with a limit of 1 GB | Six pages read, edited and exported, four of them Hindi. No failed request, 949 MB peak. After the later memory fix: 11 pages without emulation, 720 MB peak; 5 pages with it, 844 MB peak |
 
 “Find and replace” allows 45 seconds for replacing 18 words. With other work on the Mac that took 39 to 72 seconds in `main` without Hindi, and 39 to 96 seconds with it, for nearly the same processor time (24 to 25 and 23 to 27 seconds). The limit was not changed.
 

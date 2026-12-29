@@ -31,3 +31,4 @@ sh build_site.sh                                       # the static site, in _si
 - `gh-pages` holds the built `_site/` and is the public site.
 - `deploy/private-ocr-studio` is deployed by Railway on every push, in a container with 1 GB. Test memory first: `docker build --platform linux/amd64`, then `docker run --memory 1g`.
 - `requirements-hosted.txt` must match `requirements.txt` except for the recogniser.
+- Run at least 15 pages in a row in that test. A slow leak does not show in six.

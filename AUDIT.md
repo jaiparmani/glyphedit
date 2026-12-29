@@ -50,6 +50,8 @@ Repeat: open the card made by `scenes.guest()` in `showcase/scenes.py`, change `
 | 19 | Client | A short interruption showed “Cannot reach GlyphEdit” | P1 | Fixed: reads are retried, changes never sent twice |
 | 20 | Memory | 1,024 open fonts were kept, up to 860 MB in total | P1 | Fixed: 483 MB |
 | 20a | Hosted | The live version needed about 1.5 GB for a page in the same test, more than its 1 GB container, so it may be stopped at any time. A likely cause of “Cannot reach GlyphEdit” | P0 | Fixed: PaddlePaddle replaced by the ONNX models on the server, detection in tiles, 911 MB |
+| 20c | Hosted | Pages stayed in memory after use, about 30 MB each, so the server ran out after some 14 pages | P0 | Fixed: 11 pages in a row stay level at about 180 MB, peak 720 MB |
+| 20d | Hosted | Reading the font of a huge letter took about 480 MB for a moment | P1 | Fixed: the server looks for clean paper close by only |
 | 20b | Browser | Finding text needed about 1 GB in one step, a lot for a phone's tab | P1 | Fixed: detection in tiles |
 | 21 | Speed | Replacing many words prepared letters that were never used | P2 | Fixed: about a third faster, same pixels |
 | 22 | Privacy | The hosted version said “Files stay on this computer” | P1 | Fixed |

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-29, server memory
+
+- The hosted server no longer grows with every page. It frees finished pages, samples and reading models at once.
+- Fonts of very large letters are matched with far less memory.
+
 ## 2026-12-29
 
 ### Hindi

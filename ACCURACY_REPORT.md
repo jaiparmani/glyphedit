@@ -94,6 +94,7 @@ Eight hard photographs and scans, read with real OCR and only bundled fonts. The
 | Page picture visible while text is read | up to 65 s | 0.1 s |
 | Peak memory, matching and editing | 535 MB | 483 MB |
 | Peak memory of the server container with OCR (Intel image, emulated) | 1,484 MB, two pages | 911 MB, six pages, limit 1 GB. With Hindi: 949 MB, six pages, four of them Hindi |
+| The same server without emulation, on ARM | reached the 1 GB limit after 14 pages (version b506989 with part of the fix) | 720 MB, 11 pages, level at about 180 MB between pages |
 
 Matching does more work than before and is slower on later lines. That is the price of the accuracy above.
 

@@ -151,3 +151,23 @@ def test_empty_paper_is_not_searched_for_text():
     import cv2
     cv2.putText(faint, "small faint print", (300, 400), cv2.FONT_HERSHEY_SIMPLEX, .4, (120,) * 3, 1, cv2.LINE_AA)
     assert not onnx.blank(faint)
+
+
+def test_pages_caught_in_cycles_are_freed():
+    """The server grew by 30 MB with each page, because nothing collected them in time."""
+    import gc
+    import weakref
+    from ocr.engines import onnx
+
+    class Page:
+        pass
+    gc.disable()
+    try:
+        page = Page()
+        page.itself, seen = page, weakref.ref(page)
+        del page
+        assert seen() is not None
+        onnx.give_back()
+        assert seen() is None
+    finally:
+        gc.enable()
