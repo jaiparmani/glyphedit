@@ -251,13 +251,17 @@ class Dots:
         return out
 
 
-def find_dots(image, quad, soft, inks=None, noise=0.):
-    """The print screen of the picture in `quad`, or None."""
+def _middle(image, quad):
     x0, y0, x1, y1 = (int(v) for v in bounds(quad))
+    return max(0, x0 + 8), max(0, y0 + 8), min(image.shape[1], x1 - 8), min(image.shape[0], y1 - 8)
+
+
+def _waves(image, quad, box):
+    """(grey print, roughly the two waves of each colour's screen or None, their strength, tiles looked at)."""
+    x0, y0, x1, y1 = box
     n = 128
-    x0, y0, x1, y1 = max(0, x0 + 8), max(0, y0 + 8), min(image.shape[1], x1 - 8), min(image.shape[0], y1 - 8)
     if x1 - x0 < n or y1 - y0 < n:
-        return None
+        return True, [None], [0], []
     window = np.outer(np.hanning(n), np.hanning(n)).astype(np.float32)
     f = np.fft.fftfreq(n)
     fx, fy = np.meshgrid(f, f)
@@ -274,13 +278,45 @@ def find_dots(image, quad, soft, inks=None, noise=0.):
         found = _peaks(powers.mean(0), fx, fy, radius)
         if found and not _printed_dots(tiles, powers, found[0], fx, fy, radius, along):
             found = None
-        waves.append(found and _exact(image[y0:y1, x0:x1, c], found[0]))
+        waves.append(found and found[0])
         strength.append(found[1] if found else 0)
+    return same, waves, strength, spots
+
+
+def envelope(image, quad, everywhere=False):
+    """(how strong print dots are at each pixel, their pitch, corner) around the dotted picture in `quad`, or None.
+
+    Only dots swing along both waves of a screen: rules, words and paper vanish.
+    """
+    same, waves, strength, _ = _waves(image, quad, _middle(image, quad))
+    if not any(waves) or sum(map(bool, waves)) == 1 and not same:
+        return None
+    c = int(np.argmax(strength))
+    pitch = 1 / np.hypot(*waves[c][0])
+    pad = max(image.shape) if everywhere else int(6 * pitch + 30)
+    x0, y0 = (max(0, int(v) - pad) for v in bounds(quad)[:2])
+    x1, y1 = (int(v) + pad for v in bounds(quad)[2:])
+    plane = image[y0:y1, x0:x1, c].astype(np.float32)
+    plane = plane - _blur(plane, 1.2 * pitch)
+    y, x = np.arange(plane.shape[0])[:, None], np.arange(plane.shape[1])[None]
+    seen = []
+    for a, b in waves[c]:
+        turn = np.exp(-2j * np.pi * a * x) * np.exp(-2j * np.pi * b * y)
+        seen.append(2 * np.hypot(*(_blur((plane * part).astype(np.float32), .8 * pitch)
+                                   for part in (turn.real, turn.imag))))
+    return np.minimum(*seen), pitch, (x0, y0)
+
+
+def find_dots(image, quad, soft, inks=None, noise=0.):
+    """The print screen of the picture in `quad`, or None."""
+    x0, y0, x1, y1 = box = _middle(image, quad)
+    same, waves, strength, spots = _waves(image, quad, box)
+    waves = [w and _exact(image[y0:y1, x0:x1, c], w) for c, w in enumerate(waves)]
     if same:
         waves, strength = waves * 3, strength * 3
     if not any(waves) or sum(map(bool, waves)) == 1 and not same:  # Real screens show in most colours
         return None
-    c = int(np.argmax(strength))
+    c, n = int(np.argmax(strength)), 128
     return _fitted(waves, [image[y:y+n, x:x+n, c].astype(np.float32) for y, x in spots], c, soft,
                    inks and [v[c] for v in inks], noise)
 

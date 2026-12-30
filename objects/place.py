@@ -201,7 +201,8 @@ def _rim(sides, edges, floor):
         sure = [p for p in pick if p]
         if sure and np.median([o["force"] / i["force"] for o, i in sure]) < .15:
             continue                           # Compression ripples beside a strong edge
-        if len(sure) < 3 or np.mean([min(o["share"], i["share"]) for o, i in sure]) < .45:
+        shares = [min(o["share"], i["share"]) for o, i in sure]
+        if len(sure) < 3 or min(np.mean(shares), np.median(shares)) < .45:
             continue
         tones = [o["tone"](depth / 2) for o, _ in sure]
         colours = np.array([c for c, _ in tones]) * (.5, 1, 1)
@@ -264,12 +265,76 @@ def _snapped(sides, quad, floor):
                       for i, (c, e) in enumerate(picks)])
 
 
+def _dotted(image, quad):
+    """Where the dots of a printed picture begin near `quad`: ([line or None for each side], pitch), or None."""
+    from .blend import envelope                # It needs this module
+    seen = envelope(image, quad)
+    if seen is None:
+        return None
+    dots, pitch, origin = seen
+    q = quad - origin - .5
+    lines, gap = [], int(round(pitch / STEP))
+    for s in range(4):
+        a, b, n = q[s], q[(s + 1) % 4], _outward(q, s)
+        length = float(np.hypot(*(b - a)))
+        reach = 14 + 3 * pitch
+        u, t, strip = _strip(dots, a, b, n, reach + 2 * pitch, reach, 2 * int(max(1, 60 * pitch / length)) + 1)
+        noise = np.percentile(strip[:, -2 * gap:], 25)
+        low = max(3 * noise, 1, .1 * np.median(strip[:, t < -reach]))
+        rows = np.arange(len(u))
+        best, at = np.full(len(u), np.inf), np.zeros(len(u))
+        for c in range(4 * gap, len(t) - 2 * gap):
+            inside = np.median(strip[:, c-4*gap:c-2*gap+1], 1)
+            half = (strip[:, c] >= inside / 2) & (strip[:, c+1] < inside / 2)
+            edge = half & (strip[:, c-2*gap:c-gap+1].min(1) > low) & \
+                (strip[:, c+int(1.6*gap):c+2*gap+1].max(1) < low + .1 * inside)
+            step = (strip[:, c] - inside / 2) / np.maximum(strip[:, c] - strip[:, c+1], 1e-6)
+            here = t[c] + STEP * step
+            use = edge & (np.abs(here) < best)
+            best[use], at[use] = np.abs(here[use]), here[use]
+        good = np.isfinite(best)
+        found = _lines(u[good], at[good], rows[good], length, 3) if good.sum() > .3 * len(u) else []
+        found = max(found, key=lambda f: f[2].sum(), default=None)
+        found = found if found and found[2].sum() > .6 * len(u) else None
+        lines.append(found and (a + n * found[1] + origin + .5, (b - a) / length + n * found[0]))
+    return (lines, pitch) if sum(map(bool, lines)) >= 3 else None
+
+
 def outline(image, quad, loose=False):
     """Measure the picture inside `quad`: dict(quad, inner, radius, oval, soft), or None.
 
     `quad` is where the print starts, `inner` where the picture inside a rim or keyline starts;
     `radius` and `inside` are the rounding of their corners.
     """
+    q = np.asarray(quad, float)
+    dotted = _dotted(image, q)
+    if dotted is None:
+        return _measured(image, q, loose)
+    # Nothing but the dots tells a pale sky from paper, and shapes in the picture from its sides
+    lines, pitch = dotted
+    seen = _crossing([line or (q[i], q[(i + 1) % 4] - q[i]) for i, line in enumerate(lines)])
+    if seen is None:
+        return _measured(image, q, loose)
+    exact = _measured(image, seen, not all(lines))
+    if exact is None or exact["oval"]:         # Too pale to see by tone
+        exact = dict(quad=seen.tolist(), inner=None, depth=0., radius=0., inside=0., oval=False, soft=.7)
+    near = [exact[k] and np.abs(_apart(np.array(exact[k]), seen)) < .4 * pitch + .3 for k in ("quad", "inner")]
+    if any(n is not None and all(n | [not line for line in lines]) for n in near):
+        return exact
+    own = np.array(exact["quad"])
+    sides = [(own[i], own[(i + 1) % 4] - own[i]) if near[0][i] else line or (q[i], q[(i + 1) % 4] - q[i])
+             for i, line in enumerate(lines)]
+    return dict(exact, quad=_crossing(sides).round(3).tolist(), inner=None, depth=0., radius=0., inside=0.)
+
+
+def _apart(quad, other):
+    """How far the sides of a quad lie outside those of another."""
+    return np.array([_outward(other, s) @ ((quad[s] + quad[(s + 1) % 4] - other[s] - other[(s + 1) % 4]) / 2)
+                     for s in range(4)])
+
+
+def _measured(image, quad, loose):
+    """The outline by changes of tone and colour alone."""
     q = np.asarray(quad, float)
     w, h = np.hypot(*(q[1] - q[0])), np.hypot(*(q[3] - q[0]))
     short = min(w, h)
@@ -299,7 +364,7 @@ def outline(image, quad, loose=False):
             break
     if loose:
         near_by = _snapped(sides, q, floor)
-        exact = None if near_by is None else outline(image, near_by + (x0, y0) + .5)
+        exact = None if near_by is None else _measured(image, near_by + (x0, y0) + .5, False)
         if exact:
             return exact
     strongest = [max(side, key=lambda e: e["force"] * e["share"])["soft"] for side in sides if side]
@@ -309,6 +374,8 @@ def outline(image, quad, loose=False):
     if rim:
         chosen = [p[0] if p else e for p, e in zip(rim[0], chosen)]
         inside = [p and p[1] for p in rim[0]]
+    if loose:                                  # An edge this far from the mark, and no page around it, is a guess
+        chosen = [e if e and abs(e["at"]) < 10 else None for e in chosen]
     lines = [e["line"] if e else (q[i], q[(i + 1) % 4] - q[i]) for i, e in enumerate(chosen)]
     found = _crossing(lines)
     if sum(e is not None for e in chosen) < 3 or found is None or \

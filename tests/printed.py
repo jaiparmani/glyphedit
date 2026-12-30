@@ -124,6 +124,32 @@ def newspaper(picture, period=5.2, angle=45, soft=.9, press=(0, 1)):
     return shot
 
 
+def gazette(picture):
+    """A small tilted cutting on a desk: a sky hardly darker than its paper, and a rule under the headline."""
+    sheet = Sheet(740, 700, (226, 219, 200))
+    sheet.base[88:91, 70:670] = 60
+    text(sheet, 150, 470, 4, 20, 34, (62, 58, 54))
+    grey = fit(picture, 440, 294) @ np.float32([.299, .587, .114]) / 255
+    sheet.base[118:412, 150:590] = 62 + ((226, 219, 200) - np.float32(62)) * \
+        screen(.06 + .9 * grey, 3.4, 45)[..., None]
+    for desk in (np.s_[:36], np.s_[-36:], np.s_[:, :36], np.s_[:, -36:]):
+        sheet.base[desk] = (58, 48, 42)
+    shot = sheet.finish(.5, 7, 6)
+    shot.where = box(150, 118, 440, 294)
+    shot = crooked(shot, 1.4)
+    shot.image = jpeg(shot.image, 88)
+    return shot
+
+
+def lighthouse():
+    """What `gazette` had before: a pale sky, brightest above the horizon, over a dark sea."""
+    y, x = np.mgrid[:588, :880].astype(np.float32)
+    out = np.where(y < 350, 236 + 18 * np.exp(-((x - 640) / 160) ** 2 - ((y - 90) / 40) ** 2) - y / 30 +
+                   40 * np.clip((y - 220) / 30, 0, 1), 70 + x / 40)
+    out[(np.abs(x - 520) < 30) & (y > 80) & (y < 350) & (y % 60 < 25)] = 60
+    return np.repeat(np.clip(out, 0, 255).astype(np.uint8)[..., None], 3, 2)
+
+
 def neutral(picture):
     """A colour print on cream paper whose greys stay grey: only bare paper is cream."""
     paper = np.float32([236, 226, 200])
@@ -489,7 +515,7 @@ SCENES = dict(newspaper=newspaper, magazine=magazine, matte=matte, poster=poster
               coarse=lambda p: newspaper(p, 8.4, 45), fine=lambda p: newspaper(p, 3.4, 45, .6),
               moon=blocky, backdrop=matte, night=copied, nightnews=newspaper, neutral=neutral,
               darkshot=darkshot, savedshot=savedshot, terrace=terrace, phone=phone, darkpage=darkpage,
-              orchard=orchard, dimphone=dimphone, slanted=slanted, leaflet=leaflet, recopied=recopied,
+              orchard=orchard, dimphone=dimphone, slanted=slanted, leaflet=leaflet, recopied=recopied, gazette=gazette,
               paleold=lambda p: newspaper(p, 4, 45, .8, (.03, .95)),
               veryfine=lambda p: newspaper(p, 2.5, 45, .8, (.22, .92)))
 
@@ -515,6 +541,8 @@ def pair(name, old=None, new=None):
         old = trees() if old is None else old
     if name == "leaflet":
         old = textured() if old is None else old
+    if name == "gazette":
+        old = lighthouse() if old is None else old
     if name == "paleold":                      # The old picture was pale; the new one has deep shadows
         old = 150 + scenes.morning(1020, 560) // 3 if old is None else old
     if name == "backdrop":
