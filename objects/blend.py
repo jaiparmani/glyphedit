@@ -493,6 +493,7 @@ class Look:
     dots: Dots | None = None
     reach: tuple | None = None                 # Darkest and lightest tone of a fine print screen
     cast: float = 1.                           # How much of the paper's tint light greys take on
+    fine: tuple | None = None                  # (brightness, finest grain) of the picture that was here
     seed: int = 7
 
     @cached_property
@@ -508,7 +509,8 @@ class Look:
         # What coarse compression swallows needs no making up for beyond this
         most = 1.6 * np.interp(raw.level, self.camera.noise.level, self.camera.noise.strength)
         raw = dataclasses.replace(raw, strength=np.minimum(raw.strength, most))
-        return dataclasses.replace(raw, mix=grey @ raw.mix + k * (raw.mix - grey @ raw.mix))
+        raw = dataclasses.replace(raw, mix=grey @ raw.mix + k * (raw.mix - grey @ raw.mix))
+        return _tuned(raw, self.camera.jpeg, self.fine) if self.fine else raw
 
     def moved(self, image, quad, holes):
         """The same inks under the light, and on the paper, of another place."""
@@ -596,6 +598,55 @@ def _camera(crop, pictures, sheet):
     return camera.Camera(dataclasses.replace(own, level=knots, strength=np.maximum(seen, .3)), jpeg)
 
 
+def _finest(image, keep=None, tile=8):
+    """Brightness and finest variation of small calm places: what a texture seldom reaches."""
+    grey = image.astype(np.float32) @ LUMA
+    fine, slow = grey - _blur(grey, 1), _blur(grey, 2.5)
+    h, w = (v // tile * tile for v in grey.shape)
+    cut = lambda a: a[:h, :w].reshape(h // tile, tile, w // tile, tile).swapaxes(1, 2).reshape(-1, tile * tile)
+    calm = np.ptp(cut(slow), 1) < 14
+    if keep is not None:
+        calm &= cut(keep).all(1)
+    fine, light = cut(fine)[calm], cut(slow)[calm].mean(1)
+    spread = fine.std(1)
+    plain = np.abs(fine).max(1) < 3.8 * np.maximum(spread, .05)
+    return light[plain], spread[plain]
+
+
+def _worn(image, quad):
+    """(brightness, finest grain) in the old picture. Shadows on film are rougher than paper."""
+    x0, y0, x1, y1 = _grow(bounds(quad), 0, image.shape)
+    if min(x1 - x0, y1 - y0) < 24:
+        return None
+    inside = np.zeros((y1 - y0, x1 - x0), np.uint8)
+    cv2.fillPoly(inside, [np.round(quad - (x0, y0)).astype(np.int32)], 1)
+    light, spread = _finest(image[y0:y1, x0:x1], cv2.erode(inside, np.ones((9, 9), np.uint8), borderValue=0) > 0)
+    found = []
+    for low in range(0, 256, 24):
+        own = spread[(light >= low) & (light < low + 24)]
+        if len(own) < 12:
+            continue
+        a, b, c = np.percentile(own, (15, 30, 60))
+        if c < 1.6 * a + .1:                   # Noise is the same everywhere, texture is not
+            found.append((float(light[(light >= low) & (light < low + 24)].mean()), float(b)))
+    return tuple(np.array(v) for v in zip(*found)) if found else None
+
+
+def _tuned(raw, jpeg, fine):
+    """The noise, made as strong at each brightness as it is in the picture that was here."""
+    level = np.linspace(8, 248, 11)
+    strength, change = np.interp(level, raw.level, raw.strength), np.ones(11)
+    steps = np.repeat(np.repeat(level, 48)[:, None], 160, 1)[..., None].astype(np.float32) * np.ones(3, np.float32)
+    for turn in range(6):
+        now = dataclasses.replace(raw, level=level, strength=strength * change)
+        out = steps + now.on(steps, turn)
+        out = np.round(jpeg.apply(out, 0, 0) if jpeg else np.clip(out, 0, 255))
+        have = np.array([np.percentile(_finest(out[i*48:i*48+48])[1], 30) for i in range(11)])
+        step = np.log(np.maximum(fine[1], .1) / np.maximum(np.interp(fine[0], level, have), .1))
+        change = np.clip(change * np.exp(.7 * np.interp(level, fine[0], step)), .7, 2.6)
+    return dataclasses.replace(raw, level=level, strength=strength * change)
+
+
 def study(image, quad, spot=None, old=True, holes=None):
     """Measure the page around a picture. `spot` is what `place.outline` found; `old` tells
     whether a printed picture is there now."""
@@ -635,7 +686,8 @@ def study(image, quad, spot=None, old=True, holes=None):
             black = np.full(3, ink @ LUMA) if neutral else ink
     reach = _reach(image, q, sheet, white, black, dots, cam) if old and not clean and not pressed and grey > .5 else None
     return Look(clean, sheet, np.float32(white), np.float32(black), grey, neutral, float(soft), cam,
-                (box[0], box[1]), dots, reach, cast)
+                (box[0], box[1]), dots, reach, cast,
+                _worn(image, q) if old and not clean and not dots and cam.noise is not None else None)
 
 
 def _odd(rgb, tint):
