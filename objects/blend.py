@@ -194,6 +194,7 @@ class Dots:
     amount: float = 1.
     soft: float = .7                           # Blur of the dots before a copier raised the contrast
     contrast: float = 0.                       # Steepness of the copier's curve, 0 for none
+    span: float = 0.                           # Pixel values between ink and paper that `amount` counts on
     dirt: float = 0.                           # Unevenness before copying: small dots get lost, others grow
 
     def uneven(self, h, w, seed):
@@ -419,6 +420,12 @@ def _fitted(waves, tiles, c, soft, inks=None, noise=0.):
     dots = best[1]
     if dots.contrast:
         dots.dirt = _dirt(dots, use, flats, levels, c)
+    else:                                      # As much swing between ink and paper as the old dots had
+        swing = lambda x: (x - _blur(x, 1.2 * period))[inner, inner].std()
+        own = [max(swing(x) ** 2 - (noise / max(high - low, 8)) ** 2, 0) ** .5 for x, _ in use]
+        made = [swing(_blur(dots.hard(np.clip(mean, 0, 1), box, c), dots.soft)) for _, mean in use]
+        ratio = np.median(np.array(own) / np.maximum(made, 1e-3))
+        dots.amount, dots.span = float(np.clip(ratio, .7 * dots.amount, 1.5)), float(high - low)
     return dots
 
 
@@ -684,6 +691,8 @@ def study(image, quad, spot=None, old=True, holes=None):
         ink = np.percentile(seen, 2, axis=0) + (cam.noise.strength.mean() if cam.noise else 0)
         if ink @ LUMA < black @ LUMA:
             black = np.full(3, ink @ LUMA) if neutral else ink
+        if dots.span:
+            dots.amount = float(np.clip(dots.amount * dots.span / max((white - black) @ LUMA, 8), .1, 1.6))
     reach = _reach(image, q, sheet, white, black, dots, cam) if old and not clean and not pressed and grey > .5 else None
     return Look(clean, sheet, np.float32(white), np.float32(black), grey, neutral, float(soft), cam,
                 (box[0], box[1]), dots, reach, cast,
@@ -870,6 +879,12 @@ def _inks(image, crop, corner, small, q, sheet, old, cam):
             busy = np.ptp(np.percentile(seen @ LUMA, (5, 95))) > 40
             if busy:                           # A flat old picture tells nothing about the inks
                 alone = max(alone, 1 - np.clip((tones - 13) / 10, 0, 1))
+            if alone > .5 and busy and np.ptp(seen, axis=1).max() > 1:
+                # One ink: its own colour follows from the picture's dark and light tones
+                shade = seen @ LUMA
+                bend = np.stack([np.polyfit(shade, seen[:, c], 1) for c in range(3)], 1)
+                hue = np.clip(bend[0] * (black @ LUMA) + bend[1], .7 * (black @ LUMA), 1.4 * (black @ LUMA))
+                black = hue * (black @ LUMA) / max(hue @ LUMA, 1)
     return np.float32(white), np.float32(np.minimum(black, white * .6)), float(alone), cast
 
 

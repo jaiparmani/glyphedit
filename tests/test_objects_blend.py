@@ -35,7 +35,8 @@ LIMITS = dict(newspaper=(5.5, 3.5, .8, 1.3), magazine=(2, 1.5, .8, 1.3), matte=(
               copied=(5.5, 3.2, .7, 1.7), coarse=(5.5, 3.3, .7, 2), fine=(6.5, 2.6, .6, 1.3), moon=(5, 3.8, .7, 1.4),
               night=(2, 1.5, .4, 1.3), nightnews=(4.2, 2, .4, 1.3),
               veryfine=(4.5, 2, .6, 1.7), neutral=(4.2, 1.8, .7, 1.3),
-              leaflet=(1.5, 2, .7, 1.4), dimphone=(4.2, 3, .8, 1.3), slanted=(5.5, 3.3, .8, 1.3), paleold=(2.5, 2.5, .8, 1.3))
+              leaflet=(1.5, 2, .7, 1.4), dimphone=(4.2, 3, .8, 1.3), slanted=(5.5, 3.3, .8, 1.3), paleold=(2.5, 2.5, .8, 1.3),
+              gazette=(4, 2.5, .7, 1.3), laid=(2.5, 1.6, .8, 1.3))
 
 
 @pytest.mark.parametrize("name", LIMITS)
@@ -214,6 +215,15 @@ def test_dark_grey_pictures_do_not_make_the_ink_hazy():
     shot = printed.slanted(old.astype(np.uint8))
     q = np.float32(shot.where)
     assert blend.study(shot.image, q, place.outline(shot.image, q)).black.max() < 29  # Printed with 22
+
+
+def test_shadows_get_the_grain_they_had():
+    """Dark parts of a photo are rougher than the paper around it."""
+    shot = printed.pair("laid")[0]
+    q = np.float32(shot.where)
+    look = blend.study(shot.image, q, place.outline(shot.image, q))
+    rough = [np.std(look.develop(np.full((192, 192, 3), v, np.float32), (96, 128, 0, 0)) @ blend.LUMA) for v in (40, 230)]
+    assert rough[0] > 1.8 * rough[1]
 
 
 def test_a_sharpened_scan_keeps_its_halo(pages):
