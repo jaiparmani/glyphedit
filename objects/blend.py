@@ -465,7 +465,10 @@ class Look:
         turns the little that is missing into blotches."""
         raw, grey = self.camera.raw, np.outer(np.ones(3, np.float32), LUMA)
         have, seen = (np.linalg.norm(m - grey @ m) for m in (raw.mix, self.camera.noise.mix))
-        k = min(1., seen / max(have, 1e-6))
+        # Fine compression keeps strong colour noise as it is, so it needs what was there before
+        fine = np.clip((self.camera.jpeg.quality - 76) / 8, 0, 1) * np.clip((seen - .5) / .5, 0, 1) \
+            if self.camera.jpeg else 0.
+        k = min(1., (1 + .8 * fine) * seen / max(have, 1e-6))
         # What coarse compression swallows needs no making up for beyond this
         most = 1.6 * np.interp(raw.level, self.camera.noise.level, self.camera.noise.strength)
         raw = dataclasses.replace(raw, strength=np.minimum(raw.strength, most))
@@ -669,6 +672,23 @@ def _cast(seen, white, tint):
     return .5                                  # Nothing to learn from: change less
 
 
+def _dim(image, sheet, q):
+    """Whether this is light paper in poor light: what is printed around the picture is darker than it."""
+    if not sheet.known or sheet.level @ LUMA < 35:
+        return False
+    x0, y0, x1, y1 = sheet.box
+    h, w = sheet.small.shape[:2]
+    small = cv2.resize(image[y0:y1, x0:x1], (w, h), interpolation=cv2.INTER_AREA).astype(np.float32)
+    rel = (small @ LUMA) / np.maximum(sheet.small @ LUMA, 1)
+    around = np.ones((h, w), np.uint8)
+    cv2.fillPoly(around, [np.round((q - (x0, y0)) * (w / (x1 - x0), h / (y1 - y0)) - .5).astype(np.int32)], 0)
+    around = cv2.erode(around, np.ones((5, 5), np.uint8), borderValue=1) > 0
+    if around.sum() < 200:
+        return False
+    dark, bright = np.percentile(rel[around], (.7, 99.3))
+    return bool(1 - dark > max(.12, 2.5 * (bright - 1)))
+
+
 def _inks(image, crop, corner, small, q, sheet, old, cam):
     """White, black and how grey the print is."""
     grain = float(cam.noise.strength.max()) if cam.noise is not None else 0.
@@ -676,13 +696,15 @@ def _inks(image, crop, corner, small, q, sheet, old, cam):
     bright = _blur(small, .8)
     top = float(np.percentile(bright @ LUMA, 99))
     pale = level @ LUMA > max(95, .72 * top)   # Print on light paper, not on a dark page
+    dim = not pale and _dim(image, sheet, q)
+    pale |= dim
     every = crop[::2, ::2].reshape(-1, 3).astype(np.float32)
     light = every @ LUMA
     whites = np.median(every[light >= np.percentile(light, 99.6)], 0) - .8 * grain
     if not pale and np.ptp(whites) > .1 * whites.max():  # A yellow moon is not what white looks like
         whites = whites @ LUMA + (whites - whites @ LUMA) * .1 * whites.max() / np.ptp(whites)
     white = level if pale else whites
-    if pale:
+    if pale and not dim:                       # A strong colour in poor light is the light's
         white = _stock(image, sheet, level, grain)
     # The darkest marks on the page are ink. The old picture's own colours say nothing about it.
     away = np.ones(crop.shape[:2], np.uint8)
@@ -732,8 +754,11 @@ def _inks(image, crop, corner, small, q, sheet, old, cam):
                 if low < ink:
                     black = black * max(low, 1) / max(ink, 1)
                 elif low < ink + 45:
-                    black = black + (low - ink) * .25
-            if pale:
+                    # Newsprint is lighter than its words. A colour picture may just have had no black.
+                    black = black + (low - ink) * (.25 if np.ptp(seen, axis=1).max() < 1 else .08)
+            if dim:
+                cast = 1.
+            elif pale:
                 cast = _cast(seen, white, white / max(white @ LUMA, 1))
             tones = np.percentile(_odd(seen, tint), 98)
             busy = np.ptp(np.percentile(seen @ LUMA, (5, 95))) > 40
@@ -876,15 +901,45 @@ def _stains(page, d, square, reach, noise, wide=6):
     other = (ring & (np.abs(calm - far).max(2) > least)).astype(np.uint8)
     other = cv2.dilate(other, np.ones((2 * wide + 5,) * 2, np.uint8)) > 0
     around = _spread_fast(page, square <= -reach - wide)
-    marks = near & ~other & (np.abs(calm - around).max(2) > least)
-    if not marks.any():
-        return marks
-    # It must touch the picture, and gets a margin for its own soft edge.
-    count, labels = cv2.connectedComponents((marks | (d > -reach)).astype(np.uint8), connectivity=8)
-    joined = np.zeros(count, bool)
-    joined[np.unique(labels[d > -reach])] = True
-    marks &= joined[labels]
+    away = np.abs(calm - around).max(2)
+    # It starts at the picture and fades outwards; a rule close by is darker further out.
+    level = np.where(d > -reach, away, 0).astype(np.float32)
+    for _ in range(int(1.5 * wide) + 2):
+        level = np.where(near & (away < 1.1 * (more := cv2.dilate(level, np.ones((3, 3), np.uint8))) + 3),
+                         np.minimum(away, more), level)
+    rule = (near & (away > least) & (level == 0)).astype(np.uint8)
+    other |= cv2.dilate(rule, np.ones((5, 5), np.uint8)) > 0
+    marks = near & ~other & (away > least)
     return (cv2.dilate(marks.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0) & near & ~other
+
+
+def _halo(page, behind, d, soft, reach, wide=4):
+    """Overshoot that sharpening left along the old edge: its share of the step, by distance outside.
+
+    None if there is none. Learnt from the band the old picture did not blur into.
+    """
+    old = _spread_fast(page, d > reach + 1)
+    step = (behind - old) @ LUMA
+    rest = (page - behind) @ LUMA
+    use = (np.abs(step) > 40) & (d < -.5) & (d > -reach - wide)
+    at, shares = np.arange(1, int(reach + wide) + 1), []
+    for v in at:                               # What is left of the blurred edge itself is no overshoot
+        m = use & (np.abs(d + v) < .5)
+        if m.sum() < 60:
+            return None
+        left = 1 - rise(np.float32([v]), soft)[0]
+        shares.append(np.median(rest[m] / step[m]) + left)
+    shares = np.clip(shares, 0, .3)
+    if shares.max() < .015 or shares[-1] > .5 * shares.max():
+        return None                            # A shadow or a tinted margin does not end so soon
+    return at, shares
+
+
+def _thin(page, light, least, size=11):
+    """Rules and words on the page: marks too thin to be paper."""
+    grey, kernel = _blur(page @ LUMA, .5), np.ones((size, size), np.uint8)
+    away = cv2.morphologyEx(grey, cv2.MORPH_CLOSE if light else cv2.MORPH_OPEN, kernel) - grey
+    return cv2.dilate((np.abs(away) > least).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
 
 
 def replace(image, look, art, edit, spot):
@@ -926,9 +981,21 @@ def replace(image, look, art, edit, spot):
             square = depth(shape, 0, False, box) if spot["radius"] and not spot["oval"] else d
             stain = _stains(page, d, square, reach, look.camera.noise)
             touched |= stain
-            behind = np.where((edge | stain)[..., None], _spread_fast(page, (d <= -reach) & ~stain), page)
+            known = (d <= -reach) & ~stain
+            noise = float(look.camera.noise.strength.max()) if look.camera.noise is not None else 0.
+            known &= ~_thin(page, float(look.paper.level @ LUMA) > 110, 9 + 3 * noise) | (d < -reach - 12)
+            far = known & (d < -reach - 4)     # Beyond any overshoot
+            halo = _halo(page, _spread_fast(page, far), d, soft, reach) if not look.dots and far.any() else None
+            if halo:
+                known, edge = far, edge | (d > -reach - 4) & (d <= -reach) & known
+                touched |= edge
+            behind = np.where((edge | stain)[..., None], _spread_fast(page, known), page)
         m = mask[..., None]
         clean = np.where(touched[..., None], behind * (1 - m) + colour * m, page)
+        if not rim and halo:                   # The new edge was sharpened like the old one
+            step = behind - _blur(_spread_fast(colour, d > 1), 1.5)
+            share = np.interp(np.abs(d), (0, *halo[0], halo[0][-1] + 1), (0, *halo[1], 0)).astype(np.float32)
+            clean += np.where(touched, share * np.sign(-d), 0)[..., None] * step
         out = look.develop(clean, box, np.where(touched, grain, 0).astype(np.float32))
     alpha = np.where(touched, 255, 0).astype(np.uint8)
     out = np.where(touched[..., None], np.clip(np.round(out), 0, 255), page).astype(np.uint8)

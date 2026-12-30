@@ -434,12 +434,62 @@ def huge(picture):
     return shot
 
 
+def dimphone(picture):
+    """A page photographed by phone in poor light: grey paper, falling light, coarse coloured grain."""
+    paper = (236, 230, 218)
+    sheet = Sheet(1000, 1000, paper)
+    text(sheet, 90, 110, 4, 28, 44)
+    sheet.base[300:760, 90:890] = ink(fit(picture, 800, 460), paper, (34, 32, 34))
+    text(sheet, 90, 840, 3, 28, 44, start=4)
+    y, x = np.mgrid[:1000, :1000].astype(np.float32) / 1000
+    light = (.52 - .16 * x - .1 * y)[..., None] * np.float32([1.04, .98, .84])
+    shown = cv2.GaussianBlur(sheet.base.astype(np.float32), (0, 0), 1.1) * light
+    noise = np.random.default_rng(12).normal(size=(1000, 1000, 3)).astype(np.float32)
+    fine = cv2.GaussianBlur(noise, (0, 0), .8)
+    noise = np.random.default_rng(13).normal(size=(1000, 1000, 3)).astype(np.float32)
+    blots = cv2.GaussianBlur(noise, (0, 0), 2.6)
+    shown += fine / fine.std() * 3.2 + blots / blots.std() * 2.4
+    shot = sheet.finish(0, 0, 1)
+    shot.image = jpeg(np.clip(np.round(shown), 0, 255).astype(np.uint8), 88)
+    shot.where = box(90, 300, 800, 460)
+    return shot
+
+
+def slanted(picture):
+    """A colour scan that lies crooked: warm paper, rich blacks, the scanner's sharpening."""
+    paper = (243, 236, 220)
+    sheet = Sheet(1000, 900, paper)
+    text(sheet, 100, 110, 3, 26, 40, (28, 26, 28))
+    sheet.base[240:680, 100:760] = ink(fit(picture, 660, 440), paper, (22, 20, 24))
+    text(sheet, 100, 760, 2, 26, 40, (28, 26, 28), start=3)
+    shot = sheet.finish(.8, 2.2, 44)
+    shot.where = box(100, 240, 660, 440)
+    shot = crooked(shot, 2.3)
+    x = shot.image.astype(np.float32)
+    x += .7 * (x - cv2.GaussianBlur(x, (0, 0), 1.4))
+    shot.image = jpeg(np.clip(np.round(x), 0, 255).astype(np.uint8), 80)
+    return shot
+
+
+def ruled(shot, gap, side="bottom", span=(0, 1), wide=2):
+    """The same page with a rule beside the picture, `gap` pixels away: (image, mask of the rule)."""
+    q = np.asarray(shot.where, float)
+    a, b, inner = dict(bottom=(q[3], q[2], q[0]), left=(q[0], q[3], q[1]))[side]
+    out = a - inner
+    ends = [a * (1 - t) + b * t + out / np.hypot(*out) * gap for t in span]
+    mask = np.zeros(shot.image.shape[:2], np.uint8)
+    cv2.line(mask, *(tuple(int(v) for v in np.round(p * 16)) for p in ends), 255, wide, cv2.LINE_AA, 4)
+    soft = cv2.GaussianBlur(mask, (0, 0), .6)[..., None] / 255
+    ink = np.percentile(shot.image.reshape(-1, 3), 1, axis=0)
+    return np.clip(shot.image * (1 - soft) + ink * soft, 0, 255).astype(np.uint8), mask > 0
+
+
 SCENES = dict(newspaper=newspaper, magazine=magazine, matte=matte, poster=poster, blocky=blocky, dark=dark,
               screenshot=screenshot, card=card, tiny=tiny, huge=huge, report=report, copied=copied,
               coarse=lambda p: newspaper(p, 8.4, 45), fine=lambda p: newspaper(p, 3.4, 45, .6),
               moon=blocky, backdrop=matte, night=copied, nightnews=newspaper, neutral=neutral,
               darkshot=darkshot, savedshot=savedshot, terrace=terrace, phone=phone, darkpage=darkpage,
-              orchard=orchard, leaflet=leaflet, recopied=recopied,
+              orchard=orchard, dimphone=dimphone, slanted=slanted, leaflet=leaflet, recopied=recopied,
               paleold=lambda p: newspaper(p, 4, 45, .8, (.03, .95)),
               veryfine=lambda p: newspaper(p, 2.5, 45, .8, (.22, .92)))
 
@@ -456,7 +506,7 @@ def pair(name, old=None, new=None):
         new = scenes.dusk(1020, 560).astype(np.float32) if new is None else new
         new = np.clip(255 - (255 - new) * .8 * (new.mean(2, keepdims=True) < 170), 0, 255).astype(np.uint8)
         cv2.circle(new, (700, 120), 60, (255, 255, 252), -1, cv2.LINE_AA)
-    if name.startswith("night"):               # A dark new picture shows a bad edge best
+    if name.startswith("night") or name == "slanted":               # A dark new picture shows a bad edge best
         new = scenes.dusk(1020, 560) // 5 if new is None else new
     if name == "neutral":
         old = portrait(1020, 740, 1, back=(212, 213, 215)) if old is None else old
