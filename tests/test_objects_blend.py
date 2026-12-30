@@ -144,7 +144,7 @@ def test_worn_copies_lose_dots_at_random(pages):
     assert loose(shown, shot.where) < loose(ideal.image, shot.where) + .05
 
 
-@pytest.mark.parametrize("name", ["phone", "darkpage", "blocky", "screenshot"])
+@pytest.mark.parametrize("name", ["phone", "darkpage", "blocky", "moon", "screenshot"])
 def test_marks_by_hand_find_the_true_edge(name):
     """Not a line inside the picture, the card around it or the words below, however the mark is off."""
     shot = printed.pair(name)[0]

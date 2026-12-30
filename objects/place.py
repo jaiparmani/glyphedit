@@ -149,6 +149,8 @@ def _rim(sides, edges, floor):
         pick = [min((p for p in side if abs(p[0]["at"] - p[1]["at"] - depth) < slack),
                     key=lambda p: -min(e["share"] for e in p) * p[1]["force"], default=None) for side in pairs]
         sure = [p for p in pick if p]
+        if sure and np.median([o["force"] / i["force"] for o, i in sure]) < .15:
+            continue                           # Compression ripples beside a strong edge
         if len(sure) < 3 or np.mean([min(o["share"], i["share"]) for o, i in sure]) < .45:
             continue
         tones = [o["tone"](depth / 2) for o, _ in sure]
