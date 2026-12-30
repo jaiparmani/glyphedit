@@ -54,7 +54,39 @@ class ContrastRegions:
             photo = spread > .55 and fill > .7
             sure = float(np.clip(.35 + .3 * fill + .25 * spread + .1 * ink.mean(), 0, .98))
             found.append((self._reach_out(lab, quad, paper) / k, sure, "photo" if photo else "graphic"))
-        return self._merge(found)
+        return self._merge(self._dotted(image, found))
+
+    def _dotted(self, image, found):
+        """A newspaper picture is as large as its dots: a pale sky and a dark sea below are one."""
+        from .blend import envelope
+        from .place import outline
+        out, seen = [], []
+        for quad, sure, kind in sorted(found, key=lambda f: -cv2.contourArea(np.float32(f[0]))):
+            if any(overlap(quad, whole) > .6 for whole in seen):
+                continue
+            middle, size = quad.mean(0), np.maximum(np.ptp(quad, 0), 160) / 2
+            screen = envelope(image, middle + size * [[-1, -1], [1, -1], [1, 1], [-1, 1]], True)
+            if screen:
+                dots, pitch, _ = screen
+                inside = np.zeros(dots.shape, np.uint8)
+                cv2.fillPoly(inside, [np.round(quad).astype(np.int32)], 1)
+                level = np.median(dots[inside > 0])
+                near = (dots > max(.2 * level, 4 * np.percentile(dots, 20))).astype(np.uint8)
+                r = int(4 * pitch) | 1
+                near = cv2.morphologyEx(near, cv2.MORPH_OPEN, np.ones((r, r), np.uint8))
+                near = cv2.morphologyEx(near, cv2.MORPH_CLOSE, np.ones((2 * r + 1, 2 * r + 1), np.uint8))
+                _, labels, stats, _ = cv2.connectedComponentsWithStats(near, connectivity=8)
+                own = np.bincount(labels[(inside > 0) & (labels > 0)], minlength=1)
+                x, y, w, h, area = stats[own.argmax()]
+                if own.any() and area > 1.1 * inside.sum() and w * h < .92 * dots.size:
+                    whole, fill = self._outline(labels[y:y+h, x:x+w] == own.argmax(), x, y)
+                    if fill > .85:
+                        exact = outline(image, whole)
+                        quad = np.array(exact["quad"]) if exact else whole
+                        sure, kind = max(sure, .9), "photo"
+                        seen.append(quad)
+            out.append((quad, sure, kind))
+        return [f for f in out if not any(f[0] is not whole and overlap(f[0], whole) > .6 for whole in seen)]
 
     @staticmethod
     def _paper(lab):

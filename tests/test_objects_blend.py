@@ -12,6 +12,7 @@ from PIL import Image
 import pdfs
 import printed
 from objects import assets, blend, place
+from objects.regions import ContrastRegions, overlap
 from ocr import documents, registry
 from ocr.export import export
 from test_objects import middle, put, second
@@ -144,7 +145,7 @@ def test_worn_copies_lose_dots_at_random(pages):
     assert loose(shown, shot.where) < loose(ideal.image, shot.where) + .05
 
 
-@pytest.mark.parametrize("name", ["phone", "darkpage", "blocky", "moon", "screenshot"])
+@pytest.mark.parametrize("name", ["phone", "darkpage", "blocky", "moon", "screenshot", "gazette", "neutral"])
 def test_marks_by_hand_find_the_true_edge(name):
     """Not a line inside the picture, the card around it or the words below, however the mark is off."""
     shot = printed.pair(name)[0]
@@ -154,6 +155,21 @@ def test_marks_by_hand_find_the_true_edge(name):
             spot = place.outline(shot.image, mark, True)
             assert np.abs(np.array(spot["quad"]) - shot.where).max() < 1, (off, spot)
             assert abs(spot["radius"] - getattr(shot, "radius", 0)) <= 2 and spot["inner"] is None, (off, spot)
+
+
+def test_a_mark_is_kept_when_no_edge_is_sure():
+    """Better the whole mark covered than remains of the old picture around a line inside it."""
+    shot = printed.pair("report")[0]           # Pale squares, and bars far inside
+    for off in (0, 4, 8):
+        spot = place.outline(shot.image, shot.where + np.array([[-off, -off], [off, -off], [off, off], [-off, off]]), True)
+        assert spot is None or np.abs(np.array(spot["quad"]) - shot.where).max() < 10
+
+
+def test_one_dotted_picture_is_found_whole():
+    """Its sky is as pale as the paper, its sea dark: by tone they are two."""
+    shot = printed.pair("gazette")[0]
+    found = [q for q, _, _ in ContrastRegions().find(shot.image, []) if overlap(q, shot.where) > .5]
+    assert len(found) == 1 and np.abs(found[0] - shot.where).max() < 1.5
 
 
 @pytest.mark.parametrize("name", ["newspaper", "coarse", "moon", "poster", "card"])
