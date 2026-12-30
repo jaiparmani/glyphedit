@@ -776,8 +776,8 @@ def _label(old, new):
 
 # The hosted personal instance has a much smaller memory budget than desktops.
 _hosted = os.environ.get("GLYPHEDIT_HOSTED") == "1"
-cache = Cache(12 if _hosted else 80)            # Measurements
-model_cache = Cache(12 if _hosted else 80)      # Regions with their letters, up to 40 MB each
+cache = Cache(8 if _hosted else 80)             # Measurements
+model_cache = Cache(3 if _hosted else 80)       # Regions with their letters, up to 40 MB each
 object_cache = Cache(12 if _hosted else 60)     # Parsed PDFs and thumbnails
 list_cache = Cache(5000)                       # Which pictures each page draws
 pixel_cache = Cache(2 if _hosted else 12)       # Full pages
