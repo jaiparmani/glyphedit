@@ -111,6 +111,82 @@ def _around(hole, reach):
                          borderType=cv2.BORDER_CONSTANT) > .5
 
 
+def bridged(image, hole, blocked, grain=True):
+    """Fill narrow gaps in a picture: its edges run on across them, straight from side to side.
+
+    Along an edge both sides of a gap look alike, and across it they do not. So each pixel looks
+    in many directions and believes those where the nearest pixels on both sides agree.
+    """
+    source = image.astype(np.float32)
+    ys, xs = np.nonzero(hole)
+    if not len(ys) or blocked.all():
+        return source
+    h, w = hole.shape
+    seen = (~blocked).astype(np.float32)
+    share = cv2.GaussianBlur(seen, (0, 0), .8)
+    soft = cv2.GaussianBlur(source * seen[..., None], (0, 0), .8) / np.maximum(share, 1e-3)[..., None]
+    depth = float(cv2.distanceTransform(hole.astype(np.uint8), cv2.DIST_L2, 3).max())
+    reach = int(5 * depth + 8)
+    free = ~blocked
+    ways = []
+    for turn in np.arange(WAYS) * np.pi / WAYS:
+        sides = []
+        for way in (1, -1):
+            dx, dy = way * np.cos(turn), way * np.sin(turn)
+            far, found = np.full(len(ys), 1e3, np.float32), np.zeros((len(ys), 3), np.float32)
+            y, x = ys, xs
+            open_ = np.arange(len(ys))
+            for t in range(1, reach + 1):
+                u, v = x + int(round(t * dx)), y + int(round(t * dy))
+                inside = (u >= 0) & (u < w) & (v >= 0) & (v < h)
+                clear = np.zeros(len(u), bool)
+                clear[inside] = free[v[inside], u[inside]]
+                far[open_[clear]], found[open_[clear]] = t, soft[v[clear], u[clear]]
+                stay = inside & ~clear
+                open_, x, y = open_[stay], x[stay], y[stay]
+                if not len(open_):
+                    break
+            sides.append((far, found))
+        (d1, v1), (d2, v2) = sides
+        gone = np.minimum(d1, d2) > 999
+        apart = np.where(np.maximum(d1, d2) > 999, 60, np.abs(v1 - v2).max(1))
+        ways.append((np.where(gone, 0, np.exp(-apart / 5 - np.minimum(d1 + d2, 60) / 4) + 1e-12).astype(np.float32),
+                     (v1 * d2[:, None] + v2 * d1[:, None]) / (d1 + d2)[:, None]))
+    total = sum(w for w, _ in ways)
+    most = sum(w[:, None] * v for w, v in ways) / np.maximum(total, 1e-20)[:, None]
+    # A thin line is hit on both sides in one direction only. That does not happen by chance.
+    total, value = np.zeros(len(ys), np.float32), np.zeros((len(ys), 3), np.float32)
+    for weight, across in ways:
+        weight = weight * (1 + 40 * np.clip(np.abs(across - most).max(1) / 40 - .4, 0, 1))
+        total += weight
+        value += weight[:, None] * across
+    out = source.copy()
+    good = total > 0
+    out[ys[good], xs[good]] = value[good] / total[good][:, None]
+    if not good.all():
+        out[ys[~good], xs[~good]] = np.median(source[free], 0)
+    even = cv2.medianBlur(np.clip(np.round(out), 0, 255).astype(np.uint8), 3)
+    out[ys, xs] = even[ys, xs]                 # No teeth where two directions take turns
+    if grain:                                  # Real noise from close by, taken along whole blocks
+        rough = source - soft
+        limit = 3 * 1.4826 * np.median(np.abs(rough[free][::7]), 0) + .5
+        left = np.arange(len(ys))
+        for k in range(1, 30):
+            for dy, dx in ((0, 8 * k), (0, -8 * k), (8 * k, 0), (-8 * k, 0)):
+                v, u = ys[left] + dy, xs[left] + dx
+                fine = (v >= 0) & (v < h) & (u >= 0) & (u < w)
+                fine[fine] = free[v[fine], u[fine]]
+                at = left[fine]
+                out[ys[at], xs[at]] += np.clip(rough[v[fine], u[fine]], -limit, limit)
+                left = left[~fine]
+            if not len(left):
+                break
+    return out
+
+
+WAYS = 16                                      # Directions to look in for the other side of a gap
+
+
 class TextureInpainter:
     """Continues rules and gradients, and copies whole areas of real grain from clean pixels.
 

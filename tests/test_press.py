@@ -297,3 +297,76 @@ def test_a_new_word_on_a_photographed_notice_is_not_darker_than_its_neighbours(o
     third = luma.shape[1] // 3
     first, middle, last = (np.percentile(luma[:, i * third:(i + 1) * third], 5) for i in range(3))
     assert abs(middle - (first + last) / 2) < 6
+
+
+def on_ground(kind, old="", new=None):
+    """A line of text over a large solid stamp, the corner of a stamp's frame, a map or a photo."""
+    wide, high = 760, 330
+    ink, paper, font, noise, quality = (36, 34, 36), (240, 237, 228), SERIF, 3, None
+    rows = LINES[:4]
+    if kind == "stamp":
+        rows, noise, quality = ("Order of the north depot", "Total due 4,816.50 pounds", "Please pay within a week",
+                                "Thank you for your order"), 5, 80
+    if kind == "photo":
+        ink, font, quality = (246, 244, 238), "opensans/OpenSans[wdth,wght].ttf", 85
+    if kind == "map":
+        font, noise, quality = "opensans/OpenSans[wdth,wght].ttf", 2, 85
+    sheet = Sheet(wide, high, paper)
+    rng = np.random.default_rng(5 if kind == "photo" else 3)
+    cloud = lambda k: cv2.resize(rng.normal(size=(high // k + 3, wide // k + 3)).astype(np.float32), (wide, high),
+                                 interpolation=cv2.INTER_CUBIC)
+    if kind == "map":
+        coast = sum(cloud(k) * k for k in (12, 40, 110))
+        coast = coast / coast.std() * 22
+        land, edge = np.clip(coast + .5, 0, 1)[..., None], .55 * np.exp(-coast ** 2 / 2)[..., None]
+        base = np.float32([150, 190, 214]) * (1 - land) + np.float32([222, 212, 180]) * land
+        sheet.base = (base * (1 - edge) + np.float32([70, 90, 110]) * edge).astype(sheet.base.dtype)
+    if kind == "photo":
+        base = np.zeros((high, wide, 3), np.float32) + np.float32([70, 96, 72])
+        for k in range(60):
+            at, size = (int(rng.integers(0, wide)), int(rng.integers(0, high))), int(rng.integers(12, 40))
+            tone = np.float32([[196, 90, 120], [90, 140, 80], [50, 80, 50], [220, 160, 90], [120, 60, 90]][k % 5])
+            leaf = np.zeros((high, wide), np.uint8)
+            cv2.ellipse(leaf, at, (size, int(size * .45)), int(rng.integers(0, 180)), 0, 360, 255, -1, cv2.LINE_AA)
+            leaf = cv2.GaussianBlur(leaf / np.float32(255), (0, 0), 1 + .8 * (k % 3))[..., None]
+            base = base * (1 - leaf) + tone * (.7 + .5 * rng.random()) * leaf
+        sheet.base = base.astype(sheet.base.dtype)
+    if new is not None:
+        for i, row in enumerate(rows):
+            sheet.text(50, 70 + i * 61, row.replace(old, new) if old else row, font, 34, ink)
+    level, colour = np.zeros((high, wide), np.uint8), (190, 50, 60)
+    if kind == "stamp":
+        cv2.ellipse(level, (410, 150), (210, 110), -8, 0, 360, 235, -1, cv2.LINE_AA)
+        colour = (226, 120, 120)
+    if kind == "frame":
+        for size, thick in (((220, 110), 3), ((204, 94), 1)):
+            box = cv2.boxPoints(((550, 65), size, -6))
+            cv2.polylines(level, [np.int32(box * 16)], True, 230, thick, cv2.LINE_AA, 4)
+        colour = (40, 70, 170)
+    sheet.base *= 1 - level[..., None] / np.float32(255) * (1 - np.float32(colour) / 255)
+    made = sheet.finish(.6, noise)
+    return Sample(compressed(made.image, quality), made.truth) if quality else made
+
+
+@pytest.mark.parametrize("kind,old,new,mean,most", [
+    ("stamp", "4,816.50", "2,975.30", 5, 13), ("frame", "market", "tavern", 2.4, 9),
+    ("map", "market", "tavern", 7, 25), ("photo", "market", "tavern", 5, 16)])
+def test_what_lies_behind_words_stays_when_they_change(opened, kind, old, new, mean, most):
+    ideal, clean = on_ground(kind, old, new).image, on_ground(kind).image
+    sample = on_ground(kind, old, old)
+    _, before, after = edited(opened, sample, old, new)
+    soft = lambda m: cv2.GaussianBlur(m.astype(np.float32), (0, 0), 1.2)
+    letters = lambda m, wide: cv2.dilate((np.abs(m.astype(np.float32) - clean).max(2) > 40).astype(np.uint8),
+                                         np.ones((wide, wide), np.uint8)) > 0
+    x, y = np.argwhere((np.abs(ideal.astype(np.float32) - before).max(2) > 60).any(0)).min() - 4, 131
+    near = np.zeros(clean.shape[:2], bool)
+    near[y-34:y+14, x:] = True
+    near &= (letters(before, 9) | letters(ideal, 9)) & ~letters(ideal, 5)
+    off = np.abs(soft(after) - soft(clean)).max(2)[near]
+    assert off.mean() < mean and np.percentile(off, 95) < most, (off.mean(), np.percentile(off, 95))
+    if kind == "frame":
+        return
+    # Nothing that could be seen between the old letters is lost
+    seen = near & ~letters(before, 3)
+    lost = np.abs(soft(after) - soft(before)).max(2)[seen] > 20
+    assert lost.mean() < .08, lost.mean()

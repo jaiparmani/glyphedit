@@ -15,7 +15,7 @@ from . import shaping
 from . import typography as typo
 from .camera import Jpeg
 from .catalog import CHAR_INDEX, catalog
-from .engines import fontmatch
+from .engines import fontmatch, inpaint
 from .engines.render import advances, coverage, soften, warp
 from .interfaces import Finish, Match, Placed, Style
 
@@ -44,6 +44,7 @@ class Row:
     y: float
     k: float
     baseline: float = 0.0
+    ground: object = None                      # The picture or stamp that it is printed on
 
 
 @dataclass
@@ -64,6 +65,10 @@ class Model:
     paper: tuple | None = None                 # Text-free background, see background()
     press: object = None                       # How ink sits on this page, see printing()
     measured: dict = field(default_factory=dict)
+
+    @property
+    def pictured(self):
+        return any(r.ground is not None for r in self.rows)
 
     @cached_property
     def glyphs(self):
@@ -97,11 +102,192 @@ def rows_of(image, quad, lines, sag=0.0):
         x0, y0, x1, y1 = *box.min(0), *box.max(0)
         sub = geo.sub_quad(quad, x0, y0, x1, y1)
         line = typo.measure(image, sub, text, sag)
+        ground = _ground(image, line)
+        if ground is not None:                 # Measured again as if it stood on plain paper
+            for _ in range(4):                 # Letters on the picture that the outline left out
+                if not ground.missed:
+                    break
+                box = geo.project(back, ground.missed)
+                (x0, y0), (x1, y1) = np.minimum((x0, y0), box.min(0)), np.maximum((x1, y1), box.max(0))
+                sub = geo.sub_quad(quad, x0, y0, x1, y1)
+                ground = _ground(image, replace(line, quad=sub, width=geo.size(sub)[0],
+                                                height=geo.size(sub)[1])) or replace(ground, missed=[])
+            line = typo.measure(ground.on(image), sub, text, sag)
+            line.ink, line.paper = ground.ink, ground.paper
         k = (x1 - x0) / line.width
         words = [Printed(w.text, x0 + w.x0 * k, x0 + w.x1 * k, y0 + w.top * k,
                          y0 + w.bottom * k, len(rows)) for w in line.words]
-        rows.append(Row(text, words, line, x0, y0, k))
+        rows.append(Row(text, words, line, x0, y0, k, ground=ground))
     return rows
+
+
+@dataclass
+class Ground:
+    """A picture, or a large stamp, that a line is printed on."""
+    level: np.ndarray                          # The place as if the text were on plain paper
+    hole: np.ndarray                           # What the letters cover
+    x: int
+    y: int
+    ink: np.ndarray                            # On paper of this colour
+    paper: np.ndarray
+    through: float                             # How much the picture also colours the ink, 0 to 1
+    lines: tuple | None                        # Paper, ink and way to the other ink, if it is a thin stamp
+    missed: list                               # Corners of letters outside the line's outline
+
+    def on(self, image):
+        out = image.copy()
+        out[self.y:self.y+self.level.shape[0], self.x:self.x+self.level.shape[1]] = self.level
+        return out
+
+
+def _ground(image, line):
+    """Look for a picture behind a line, and tell its ink from the picture. None on plain paper.
+
+    A stroke is narrow, so taking away everything narrow with the colour of the ink leaves the
+    picture. What is ink then follows from the picture right beside it, not from one paper colour.
+    """
+    axis = line.paper - line.ink
+    contrast = float(np.linalg.norm(axis))
+    if contrast < 60 or line.height < 8 or not line.words:
+        return None
+    room = int(.4 * line.height) + 4
+    x0, y0, x1, y1 = geo.bbox(line.quad, image.shape, room)
+    x0, x1 = max(0, x0 - int(line.height)), min(image.shape[1], x1 + int(line.height))
+    view = image[y0:y1, x0:x1]
+    if min(view.shape[:2]) < 12:
+        return None
+    pixels = view.astype(np.float32)
+    inside = geo.fill(view.shape, [line.quad], (x0, y0)) > 0
+    size = 2 * int(np.clip(.75 * _stroke(line) + 2, max(2, .12 * line.height), max(3, .2 * line.height))) + 1
+    shape = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
+    soft = cv2.GaussianBlur(pixels, (0, 0), .7)
+    behind = np.dstack([cv2.morphologyEx(soft[..., c], cv2.MORPH_CLOSE if axis[c] > 0 else cv2.MORPH_OPEN, shape)
+                        for c in range(3)])
+    ys, xs = np.nonzero(inside & ((line.paper - behind) @ axis < .6 * contrast ** 2))
+    if len(ys) < 50:
+        return None
+    pick = slice(None, None, 1 + len(ys) // 6000)
+    ys, xs = ys[pick], xs[pick]
+    v, u = (np.arange(n, dtype=np.float32) / 100 for n in view.shape[:2])
+    v, u = v[:, None] + 0 * u, u[None] + 0 * v[:, None]
+    terms = np.dstack([np.ones_like(u), v, u, v * v, v * u, u * u])
+    seen = behind[ys, xs]                      # Plain paper may still change smoothly
+    fit = np.linalg.lstsq(terms[ys, xs], seen, rcond=None)[0].astype(np.float32)
+    off, wide = seen - terms[ys, xs] @ fit, behind - terms @ fit
+    tint = axis - axis.mean()                  # Compression spreads the colour of coloured letters around them
+    if np.linalg.norm(tint) > 40:
+        tint = tint / np.linalg.norm(tint)
+        off, wide = (v - (v @ tint)[..., None] * tint for v in (off, wide))
+    apart = lambda v: (np.percentile(v, 95, 0) - np.percentile(v, 5, 0)).max()
+    if line.other is None and apart(off) < VARIED and apart(off @ inpaint.HUES[1:].T) < .6 * VARIED:
+        # A bar of a large stamp may take little room. It is known by its colour and its width.
+        hue = np.abs(wide @ inpaint.HUES[1:].T).max(2)
+        bars = cv2.morphologyEx(((hue > .4 * VARIED) & inside).astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+        if bars.sum() < .15 * line.height ** 2:
+            return None
+    grain = 1.4826 * float(np.median(np.abs(pixels - cv2.GaussianBlur(pixels, (0, 0), 1.2)) @ LUMA))
+    ink, paper, through = np.float32(line.ink), np.float32(line.paper), 0.0
+    here = lambda: ink * ((behind + 4) / (paper + 4)) ** through
+    small = np.ones((3, 3), np.uint8)
+    lines = None
+    if line.other is not None:                 # The strokes of a stamp may be as narrow as letters
+        text, stamp = typo.unmix(pixels - line.paper, line.ink - line.paper, line.other)
+        alone = ((stamp > .3) & (text < .3)).astype(np.uint8)
+        if cv2.morphologyEx(alone, cv2.MORPH_OPEN, shape).sum() < .06 * alone.sum():
+            lines = line.paper, line.ink, line.other
+    for turn in range(3):
+        way = behind - here()
+        reach = np.maximum((way ** 2).sum(2), .2 * contrast ** 2)
+        alpha = ((behind - pixels) * way).sum(2) / reach
+        # Lines of the picture are paler than ink, or of another colour.
+        size_ = np.linalg.norm(behind - pixels, axis=2)
+        beside = np.linalg.norm(behind - pixels - alpha[..., None] * way, axis=2)
+        like = (alpha > .15) & (beside < .45 * size_ + 3 * grain + 6)
+        if turn == 0 and lines is not None:
+            alpha, like = text, (text > .15) & (text > stamp)
+        strong = like & (alpha > .6)
+        # Whole strokes with their soft edge, but nothing more: every pixel beside them is worth keeping.
+        count, names = cv2.connectedComponents((like & (alpha > .4)).astype(np.uint8), connectivity=8)
+        letter = np.zeros(count, bool)
+        letter[names[strong]] = True
+        letter[0] = False
+        hole = cv2.dilate(letter[names].astype(np.uint8), small)
+        for _ in range(max(1, round(.03 * line.height))):
+            hole |= cv2.dilate(hole, small) & (alpha > .12)
+        hole = hole > 0
+        if not .01 < hole.mean() < .75:
+            return None
+        behind = _filled(view, hole, hole, lines, False)
+        core = strong & (cv2.erode((alpha > .8).astype(np.uint8), small) > 0) & inside
+        if core.sum() < 40:
+            core = strong & inside
+        if core.sum() < 12:
+            return None
+        # The ink is told where the ground is lightest, or darkest under light letters.
+        under = cv2.GaussianBlur(behind, (0, 0), 1)[core]
+        light, seen = under @ LUMA * np.sign(axis @ LUMA or 1), pixels[core]
+
+        def colours(some):
+            full = (np.median(under[some], 0) - seen[some]) @ axis   # Thin strokes are mixed with the ground
+            return np.median(under[some], 0).astype(np.float32), \
+                np.median(seen[some][full >= np.percentile(full, 60)], 0).astype(np.float32)
+        paper, ink = colours(light >= np.percentile(light, 75))
+        if axis @ LUMA > 0:                    # Does the picture darken the ink, as a stamp on top does?
+            low, high = np.percentile(light, (1, 90))
+            dark = light < low + .3 * (high - low)
+            other = colours(dark if dark.sum() > 12 else light < np.percentile(light, 25))
+            x, y = (np.log((m + 6) / (n + 6)) for m, n in zip(other, (paper, ink)))
+            through = float(np.clip(2 * (x @ y) / max(x @ x, 1e-6) - .6, 0, 1)) if x @ x > .1 else 0.0
+            if lines is not None:                          # There is too little of a thin line to tell. Stamps let ink through
+                through = 1.0
+    way = behind - here()
+    alpha = np.where(hole, ((behind - pixels) * way).sum(2) / np.maximum((way ** 2).sum(2), .2 * contrast ** 2), 0)
+    # Beside the letters only grain is left of the page. Compression lets the picture's colour bleed
+    # into them, which belongs to this place and not to the ink: only light and dark is kept.
+    usual = np.where(hole[..., None], behind, cv2.GaussianBlur(behind, (0, 0), 1))
+    left = (pixels - usual + alpha[..., None] * way) @ LUMA
+    room = 3 * grain + 1 + 12 * hole
+    left = np.clip(left, -room, room)[..., None]
+    level = paper + left + alpha[..., None] * (ink - paper)
+    return Ground(np.clip(np.round(level), 0, 255).astype(np.uint8), hole, x0, y0, ink, paper, through, lines,
+                  _missed(alpha > .5, line, x0, y0))
+
+
+def _missed(ink, line, x0, y0):
+    """Corners of the letters that belong to a line but lie partly or wholly outside its outline."""
+    back = np.linalg.inv(geo.homography(line.quad))
+    height, a, b = line.height, 0.0, line.width
+    _, _, stats, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8), connectivity=8)
+    boxes = []
+    for x, y, w, h, area in stats[1:]:
+        box = geo.project(back, np.array([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], float) + (x0, y0))
+        (u0, v0), (u1, v1) = box.min(0), box.max(0)
+        if area >= 4 and v1 - v0 < 1.4 * height and .12 * height < (v0 + v1) / 2 < .88 * height:
+            boxes.append((u0, v0, u1, v1))
+    for order in (sorted(boxes), sorted(boxes, reverse=True)):
+        for u0, _, u1, _ in order:             # On from the end as long as no word space comes
+            if a - .16 * height < u0 < b + .16 * height and a - .16 * height < u1 or \
+                    a - .16 * height < u1 < b + .16 * height:
+                a, b = min(a, u0), max(b, u1)
+    own = [q for q in boxes if q[0] >= a - 1 and q[2] <= b + 1]
+    if not own:
+        return []
+    top, bottom = min(q[1] for q in own), max(q[3] for q in own)
+    top, bottom = min(0, max(top, -.35 * height)), max(height, min(bottom, 1.35 * height))
+    if max(-a, b - line.width, -top, bottom - height) < 1:
+        return []
+    return geo.project(geo.homography(line.quad), np.array([[a, top], [b, top], [b, bottom], [a, bottom]])).tolist()
+
+
+VARIED = 55                                    # Colours apart that a picture has behind a line
+
+
+def _on_paper(image, rows):
+    """The page with the pictures behind these rows taken away."""
+    for row in rows:
+        if row.ground is not None:
+            image = row.ground.on(image)
+    return image
 
 
 def _baseline(row, size):
@@ -213,8 +399,9 @@ def analyse(image, region, lines, matches=None):
     insets = (max(0.0, min(w.x0 for r in rows for w in r.words)),
               max(0.0, width - max(w.x1 for r in rows for w in r.words)))
     model = Model(quad, width, height, rows, style, matches, Finish(), insets, ink, sag)
-    model.light = _lighting(image, model)
-    model.finish = _calibrate(image, model)
+    flat = _on_paper(image, rows)
+    model.light = _lighting(flat, model)
+    model.finish = _calibrate(flat, model)
     model.measured = dict(blur=round(model.finish.blur, 2), slant=round(_slant(samples[0]), 1),
                           stroke=round(_stroke(samples[0]) * k, 2),
                           line_spacing=style.line_height if len(rows) > 1 else None)
@@ -377,6 +564,7 @@ def harvest(image, model, neighbours):
     `neighbours` are (rows, quad) of other lines that may share the style. Every letter is
     checked against the matched font, so misread text and other styles are left out.
     """
+    image = _on_paper(image, [*model.rows, *(r for rows, *_ in neighbours for r in rows)])
     style = model.style
     faces = {w.face.id: w.face for r in model.rows for w in r.words}
     found, usual, tried = {}, {}, Counter()
@@ -837,6 +1025,10 @@ def _row_mask(row, words, shape):
     if (ink > .4).mean() > .5:                 # Could not isolate the ink: clear the whole box
         ink = np.ones_like(ink)
     solid = (ink > .1).astype(np.uint8)
+    if row.ground is not None and row.words:   # What letters cover is known better there, see below
+        top, bottom = min(w.top for w in row.words), max(w.bottom for w in row.words)
+        a, b = (((v - row.y) / row.k + line.pad) * scale for v in (top, bottom))
+        solid[max(0, int(a)):int(np.ceil(b)) + 1] = 1
     if words is not None:
         allow = np.zeros_like(solid)
         for word in words:
@@ -853,6 +1045,12 @@ def _row_mask(row, words, shape):
     if placed:
         part, x, y = placed
         mask[y:y+part.shape[0], x:x+part.shape[1]][part > .3] = 255
+    if row.ground is not None:                 # On a picture every pixel between the strokes is kept
+        hole, x, y = row.ground.hole, row.ground.x, row.ground.y
+        kept = np.zeros_like(mask)
+        there = slice(y, y + hole.shape[0]), slice(x, x + hole.shape[1])
+        kept[there] = mask[there] * hole
+        return kept
     return mask
 
 
@@ -907,7 +1105,8 @@ def background(image, model, avoid):
     """The region with all its text removed, computed once. Returns (pixels, x, y)."""
     if model.paper is None:
         mask = erase_mask(model, {i: None for i in range(len(model.rows))}, image.shape)
-        mask = _halos(image, _crumbs(image, mask, avoid, model), avoid, presses.study(image, avoid).jpeg)
+        if not model.pictured:
+            mask = _halos(image, _crumbs(image, mask, avoid, model), avoid, presses.study(image, avoid).jpeg)
         ys, xs = np.nonzero(mask)
         reach = int(max(40, 2 * model.style.size))   # Room to look for clean paper
         if HOSTED:                             # Around a huge letter this would be most of the page
@@ -916,12 +1115,147 @@ def background(image, model, avoid):
         c, d = min(image.shape[1], xs.max() + reach), min(image.shape[0], ys.max() + reach)
         there = slice(b, d), slice(a, c)
         others = {i: r.line for i, r in enumerate(model.rows) if r.line.other is not None}
-        if others:
+        if model.pictured:
+            filled = _behind(image[there], mask[there], avoid[there], model, presses.study(image, avoid).jpeg)
+        elif others:
             filled = _under(image[there], model, others, mask[there], avoid[there], (a, b))
         else:
             filled = registry.get("inpaint").fill(image[there], mask[there], avoid[there])
         model.paper = (filled, int(a), int(b))
     return model.paper
+
+
+def _straight(level, hole, seen):
+    """Carry the straight lines of a drawing on through a hole, up to the corners where they meet.
+
+    Returns their strength, and all pixels that belong to them.
+    """
+    h, w = level.shape
+    marks = ((level > .3) & seen).astype(np.uint8)
+    close = cv2.dilate(hole.astype(np.uint8), np.ones((25, 25), np.uint8))
+    every = np.nonzero(marks * close)          # What will be seen beside the gaps
+    out, taken, lines = np.zeros((h, w), np.float32), np.zeros((h, w), bool), []
+    least = max(14, h // 5)
+    for _ in range(10):
+        found = cv2.HoughLines(marks, 1, np.pi / 180, least)
+        if found is None:
+            break
+        ys, xs = np.nonzero(marks)
+        rho, theta = found[0, 0, :2].astype(float)
+        across = np.array([np.cos(theta), np.sin(theta)])
+        middle = across * rho
+        for room in (2.5, 1.8, 1.8):           # Fit the line to its marks
+            off = (xs - middle[0]) * across[0] + (ys - middle[1]) * across[1]
+            on = np.abs(off) < room
+            if on.sum() < least:
+                break
+            points = np.stack([xs[on], ys[on]], 1).astype(np.float64)
+            middle = points.mean(0)
+            along = np.linalg.eigh(np.cov((points - middle).T))[1][:, 1]
+            across = np.array([-along[1], along[0]])
+        off = (xs - middle[0]) * across[0] + (ys - middle[1]) * across[1]
+        near = np.abs(off) < 4
+        marks[ys[near], xs[near]] = 0
+        if on.sum() < least or near.sum() < least:
+            continue
+        # The line on its own strip: columns run along it, rows across it, two to a pixel.
+        t = np.arange(-(h + w), h + w + 1)
+        d = np.arange(-10, 11) / 2
+        core, part, bow = slice(9, 12), slice(4, 17), 0.0
+        look = lambda m: cv2.remap(m.astype(np.float32), x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        for turn in range(3):
+            x, y = (np.float32(middle[k] + t * along[k] + d[:, None] * across[k]) for k in (0, 1))
+            page = (x >= 0) & (x <= w - 1) & (y >= 0) & (y <= h - 1)
+            known, value = (look(seen) > .95) & page, look(level)
+            there = (known[core] & (value[core] > .25)).any(0)
+            gone = known[core].all(0) & ~there | ~page[10]
+            # Its course where it can be seen in its full width. There an arc is bent.
+            mass = np.where(there & known[part].all(0), value[part].sum(0), 0)
+            clear = np.flatnonzero((mass > 0) & (mass < 1.4 * np.median(mass[mass > 0]))) if mass.any() else []
+            if len(clear) < 9 or turn == 2:
+                break
+            centre = d[part] @ value[part][:, clear] / mass[clear]
+            half = max(np.ptp(clear) / 2, 1)
+            bow = np.polyfit((clear - clear.mean()) / half, centre, 2)[0]
+            slope, shift = np.polyfit(t[clear], centre, 1)
+            middle, along = middle + shift * across, along + slope * across
+            along /= np.linalg.norm(along)
+            across = np.array([-along[1], along[0]])
+        if there.sum() < least or abs(bow) > .9:
+            continue
+        full = known & there
+        profile = np.array([np.median(v[k]) if k.sum() > 4 else 0 for v, k in zip(value, full)], np.float32)
+        lines.append((middle, along, across, there, gone, profile))
+    if lines:                                  # Pieces of arcs and letters are left to _continued()
+        on = [np.abs((every[1] - m[0]) * a[0] + (every[0] - m[1]) * a[1]) < 3 for m, _, a, *_ in lines]
+        if len(every[0]) and np.any(on, 0).mean() < .5:
+            return out, taken
+    for n, (middle, along, across, there, gone, profile) in enumerate(lines):
+        t0 = -(h + w)
+        run = there.copy()
+        ends = np.flatnonzero(np.diff(np.concatenate([[0], (~there & ~gone).astype(np.int8), [0]])))
+        for a, b in ends.reshape(-1, 2):       # Stretches that cannot be seen
+            before, after = a > 0 and there[a - 1], b < len(there) and there[b]
+            if before and after:
+                run[a:b] = True
+            elif before or after:              # As far as the line that it meets there
+                for m, (other, way, *_) in enumerate(lines):
+                    bend = along[0] * way[1] - along[1] * way[0]
+                    if m == n or abs(bend) < .3:
+                        continue
+                    t = ((other - middle)[0] * way[1] - (other - middle)[1] * way[0]) / bend - t0
+                    if a - 3 <= t <= b + 3:
+                        run[slice(a, int(t) + 3) if before else slice(max(0, int(t) - 2), b)] = True
+        ys, xs = np.nonzero(hole | seen)
+        t = (xs - middle[0]) * along[0] + (ys - middle[1]) * along[1]
+        d = (xs - middle[0]) * across[0] + (ys - middle[1]) * across[1]
+        on = (np.abs(d) < 4) & run[np.clip(np.round(t - t0).astype(int), 0, len(run) - 1)]
+        value = np.interp(d[on], np.arange(-10, 11) / 2, profile)
+        ys, xs = ys[on], xs[on]
+        out[ys, xs] = np.maximum(out[ys, xs], value)
+        taken[ys, xs] = True
+    return out * hole, taken
+
+
+def _filled(crop, hole, blocked, lines, grain=True):
+    """Fill gaps in a picture. The thin lines of a stamp are drawn on by themselves, over the paper."""
+    if lines is None:
+        return inpaint.bridged(crop, hole, blocked, grain)
+    paper, ink, other = lines
+    text, stamp = typo.unmix(crop.astype(np.float32) - paper, ink - paper, other)
+    marks = cv2.dilate(((stamp > .15) & ~blocked).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    stamp = np.where(blocked | (stamp < .12) | (text > stamp), 0, stamp).astype(np.float32)
+    clean = inpaint.bridged(crop, hole, blocked | marks, grain)
+    # The soft rim of a letter hides the stamp too, though it is not erased.
+    rim = (cv2.dilate(hole.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0) & (text > .15) & (text > .5 * stamp)
+    hidden = hole | rim
+    stamp[hidden] = 0
+    straight, taken = _straight(stamp, hidden, ~blocked & ~rim)
+    level = np.where(taken, 0, _continued(np.where(taken, 0, stamp), hidden))
+    level = np.maximum(level, straight)
+    level = np.where(hidden, cv2.morphologyEx(level, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)), level)   # No pinholes
+    level = cv2.GaussianBlur(level, (0, 0), .4)
+    level -= typo.unmix(clean - paper, ink - paper, other)[1] * hole      # Where it was not all paper
+    clean[hole] += (level[..., None] * other)[hole]
+    return clean
+
+
+def _behind(crop, mask, avoid, model, jpeg):
+    """The picture behind erased letters. Only what their strokes covered is made up."""
+    hole, clear = _own(mask, avoid)
+    ground = next(r.ground for r in model.rows if r.ground is not None)
+    filled = _filled(crop, hole, hole | ~clear, ground.lines)
+    tint = ground.ink - ground.paper
+    tint = tint - tint @ LUMA
+    if jpeg and jpeg.halved and tint @ tint > 400:
+        # Compression spreads the colour of the letters further than their light and dark.
+        wide = cv2.dilate(hole.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+        wide &= hole | clear
+        far = _filled(crop, wide, wide | ~clear, ground.lines, False)
+        ys, xs = np.nonzero(wide)
+        more = (cv2.GaussianBlur(filled, (0, 0), .8)[ys, xs] - far[ys, xs]) @ tint / (tint @ tint)
+        filled[ys, xs] -= np.clip(more, 0, .5)[:, None] * tint
+    return np.clip(np.round(filled), 0, 255).astype(np.uint8)
 
 
 def _continued(level, hidden):
@@ -1114,13 +1448,15 @@ def paint(image, model, text, quad, style, avoid, onto=None, changes=None, holes
 
     if texture := any(t.style.texture for t in tokens):
         press = printing(image, model, avoid)
-        mask = _halos(image, _crumbs(image, mask, avoid, model), avoid, press.camera.jpeg)
+        if not model.pictured:
+            mask = _halos(image, _crumbs(image, mask, avoid, model), avoid, press.camera.jpeg)
     # Screenshots and faxes have the same pixels in every copy of a letter. Moving by whole pixels
     # keeps them, and keeps the grain of a word that only moves along.
     upright = _upright(quad, model.sag) and still
     exact = texture and press.exact
     whole = lambda at, phase: at + (phase - quad[0] - at + .5) % 1 - .5
 
+    flat = _on_paper(image, model.rows)
     fresh, sprites, reused, total = {}, {}, 0, 0
     for t in tokens:
         if t.hidden:
@@ -1134,7 +1470,7 @@ def paint(image, model, text, quad, style, avoid, onto=None, changes=None, holes
             reused += len(t.text)
             if id(t.kept) in fixed:
                 continue
-            alpha, rest, pad = _sprite(image, model, t.kept,
+            alpha, rest, pad = _sprite(flat, model, t.kept,
                                        _usual_paper(model, avoid, image) if t.style.texture else None)
             x, y = t.x, level(t) + t.kept.top - model.rows[t.kept.row].baseline
             if upright:
@@ -1262,10 +1598,14 @@ LUMA = presses.LUMA
 
 def _shade(paper, model, usual):
     """New ink sits in the same light and shadow as the paper around it."""
+    ground = next((r.ground for r in model.rows if r.ground is not None), None)
+    if ground is not None:
+        soft = cv2.GaussianBlur(paper, (0, 0), 1).astype(np.float32)
+        return np.clip((soft + 4) / (ground.paper + 4), .05, 2.5) ** ground.through
     if not model.light:
         return None
     soft = cv2.GaussianBlur(paper, (0, 0), max(2, .3 * model.style.size)).astype(np.float32)
-    return np.clip(((soft @ LUMA + 4) / (usual @ LUMA + 4)) ** model.light, .25, 2.5)
+    return np.clip(((soft @ LUMA + 4) / (usual @ LUMA + 4)) ** model.light, .25, 2.5)[..., None]
 
 
 def _lay(patch, ink, colour, press, seed, shade=None, rest=None):
@@ -1273,7 +1613,7 @@ def _lay(patch, ink, colour, press, seed, shade=None, rest=None):
     alpha = ink[..., None]
     colour = np.broadcast_to(np.float32(colour), patch.shape)
     if shade is not None:
-        colour = colour * shade[..., None]
+        colour = colour * shade
     axis = patch.reshape(-1, 3).mean(0) - colour.reshape(-1, 3).mean(0)
     vary = press.vary(patch, axis, seed, 1 if rest is None else TOP_UP)
     if rest is not None:                       # Printed letters come with the paper right beside them
@@ -1284,7 +1624,9 @@ def _lay(patch, ink, colour, press, seed, shade=None, rest=None):
             part = np.minimum(1, 1.5 * np.clip(alpha, 0, 1))
             rest, near = rest * part, near * part
         soft = cv2.GaussianBlur(patch, (0, 0), 2)
-        patch = soft + (patch - soft) * np.sqrt(1 - near ** 2)
+        grain = patch - soft                   # Lines and edges of the ground are no grain
+        most = 4.5 * np.median(np.abs(grain)) + 1
+        patch = patch - np.clip(grain, -most, most) * (1 - np.sqrt(1 - near ** 2))
     out = patch * (1 - alpha) + (colour + vary) * alpha
     return out if rest is None else out + rest[..., :3]
 
@@ -1395,6 +1737,14 @@ def printing(image, model, avoid):
     if model.press is not None:
         return model.press
     press = model.press = presses.Press(camera=presses.study(image, avoid))
+    if model.pictured:                         # Measured as if it stood on plain paper
+        rows = [replace(r, ground=None) for r in model.rows]
+        plain = replace(model, rows=rows, paper=None, press=press, collect=None)
+        return _adjust(_on_paper(image, model.rows), plain, avoid, press)
+    return _adjust(image, model, avoid, press)
+
+
+def _adjust(image, model, avoid, press):
     old = model.finish.blur ** 2
     press.blur, press.gain = (old, 0.0, old), model.finish.gain
     page, px, py = background(image, model, avoid)
@@ -1438,7 +1788,7 @@ def printing(image, model, avoid):
         paper = page[y0-py:y1-py, x0-px:x1-px].astype(np.float32)
         seen = image[y0:y1, x0:x1].astype(np.float32)
         soft, shade = cv2.GaussianBlur(paper, (0, 0), 3), _shade(paper, model, usual)
-        way = soft - ink * (1 if shade is None else shade[..., None])
+        way = soft - ink * (1 if shade is None else shade)
         way = way / np.maximum((way ** 2).sum(2), .1 * size)[..., None]     # From this ink to this paper
         dark = np.where(own, ((soft - seen) * way).sum(2), 0).astype(np.float32)
         clear = own | (avoid[y0:y1, x0:x1] == 0)
@@ -1602,6 +1952,8 @@ def _supported(token):
 
 def _usual_paper(model, avoid, image):
     """Colour of the paper under the original text, which its ink was measured on."""
+    if model.pictured:
+        return np.median([r.ground.paper for r in model.rows if r.ground is not None], 0).astype(np.float32)
     paper, x, y = background(image, model, avoid)
     inside = geo.fill(paper.shape, [model.quad], (x, y)) > 0
     return np.median(paper[inside], 0).astype(np.float32) if inside.any() else np.full(3, 128, np.float32)
