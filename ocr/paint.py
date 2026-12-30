@@ -725,7 +725,8 @@ class _Spacer:
         # The thin end of a letter may be lost in the paper, which makes a gap look wide. It must not
         # stay wide when another word comes there.
         usual = self.line.get(id(a.source), self.common)
-        if (a.kept is None or b.kept is None) and 0 < gap - usual < .15 * auto.size:
+        if not shaping.shaped(a.text + b.text) and (
+                a.kept is None or b.kept is None) and 0 < gap - usual < .15 * auto.size:
             return usual
         return gap
 
@@ -738,7 +739,8 @@ class _Spacer:
         gap = self._printed(a, b)
         gap = self.usual if gap is None or gap > self.limit else gap * self.scale
         edge = _bearings(a.text, b.text, a.font, b.font, a.style, b.style)
-        edge -= .5 * self.inside * self.scale * (_is_drawn(a, -1) + _is_drawn(b, 0))
+        if not shaping.shaped(a.text + b.text):   # The bar over Hindi letters has a hard end
+            edge -= .5 * self.inside * self.scale * (_is_drawn(a, -1) + _is_drawn(b, 0))
         return max(.08 * min(a.style.size, b.style.size), gap + edge)
 
 
