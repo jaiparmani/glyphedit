@@ -16,6 +16,9 @@ LAGS = (1, 2, 3, 5)
 _studies = OrderedDict()
 
 
+known = []                                     # Presses measured so far: camera, font, look, press
+
+
 def study(image, avoid):
     """The camera and compression of a page, measured once per page."""
     h, w = image.shape[:2]

@@ -114,6 +114,79 @@ def _around(hole, reach):
                          borderType=cv2.BORDER_CONSTANT) > .5
 
 
+def bridged(image, hole, blocked, grain=True, turns=16):
+    """Fill narrow gaps in a picture: its edges run on across them, straight from side to side.
+
+    Along an edge both sides of a gap look alike, and across it they do not. So each pixel looks
+    in `turns` directions and believes those where the nearest pixels on both sides agree.
+    """
+    source = image.astype(np.float32)
+    ys, xs = np.nonzero(hole)
+    if not len(ys) or blocked.all():
+        return source
+    h, w = hole.shape
+    seen = (~blocked).astype(np.float32)
+    share = cv2.GaussianBlur(seen, (0, 0), .8)
+    soft = cv2.GaussianBlur(source * seen[..., None], (0, 0), .8) / np.maximum(share, 1e-3)[..., None]
+    depth = float(cv2.distanceTransform(hole.astype(np.uint8), cv2.DIST_L2, 3).max())
+    reach = int(5 * depth + 8)
+    free = ~blocked
+    ways = []
+    for turn in np.arange(turns) * np.pi / turns:
+        sides = []
+        for way in (1, -1):
+            dx, dy = way * np.cos(turn), way * np.sin(turn)
+            far, found = np.full(len(ys), 1e3, np.float32), np.zeros((len(ys), 3), np.float32)
+            y, x = ys, xs
+            open_ = np.arange(len(ys))
+            for t in range(1, reach + 1):
+                u, v = x + int(round(t * dx)), y + int(round(t * dy))
+                inside = (u >= 0) & (u < w) & (v >= 0) & (v < h)
+                clear = np.zeros(len(u), bool)
+                clear[inside] = free[v[inside], u[inside]]
+                far[open_[clear]], found[open_[clear]] = t, soft[v[clear], u[clear]]
+                stay = inside & ~clear
+                open_, x, y = open_[stay], x[stay], y[stay]
+                if not len(open_):
+                    break
+            sides.append((far, found))
+        (d1, v1), (d2, v2) = sides
+        gone = np.minimum(d1, d2) > 999
+        apart = np.where(np.maximum(d1, d2) > 999, 60, np.abs(v1 - v2).max(1))
+        ways.append((np.where(gone, 0, np.exp(-apart / 5 - np.minimum(d1 + d2, 60) / 4) + 1e-12).astype(np.float32),
+                     (v1 * d2[:, None] + v2 * d1[:, None]) / (d1 + d2)[:, None]))
+    total = sum(w for w, _ in ways)
+    most = sum(w[:, None] * v for w, v in ways) / np.maximum(total, 1e-20)[:, None]
+    # A thin line is hit on both sides in one direction only. That does not happen by chance.
+    total, value = np.zeros(len(ys), np.float32), np.zeros((len(ys), 3), np.float32)
+    for weight, across in ways:
+        weight = weight * (1 + 40 * np.clip(np.abs(across - most).max(1) / 40 - .4, 0, 1))
+        total += weight
+        value += weight[:, None] * across
+    out = source.copy()
+    good = total > 0
+    out[ys[good], xs[good]] = value[good] / total[good][:, None]
+    if not good.all():
+        out[ys[~good], xs[~good]] = np.median(source[free], 0)
+    even = cv2.medianBlur(np.clip(np.round(out), 0, 255).astype(np.uint8), 3)
+    out[ys, xs] = even[ys, xs]                 # No teeth where two directions take turns
+    if grain:                                  # Real noise from close by, taken along whole blocks
+        rough = source - soft
+        limit = 3 * 1.4826 * np.median(np.abs(rough[free][::7]), 0) + .5
+        left = np.arange(len(ys))
+        for k in range(1, 30):
+            for dy, dx in ((0, 8 * k), (0, -8 * k), (8 * k, 0), (-8 * k, 0)):
+                v, u = ys[left] + dy, xs[left] + dx
+                fine = (v >= 0) & (v < h) & (u >= 0) & (u < w)
+                fine[fine] = free[v[fine], u[fine]]
+                at = left[fine]
+                out[ys[at], xs[at]] += np.clip(rough[v[fine], u[fine]], -limit, limit)
+                left = left[~fine]
+            if not len(left):
+                break
+    return out
+
+
 class TextureInpainter:
     """Continues rules and gradients, and copies whole areas of real grain from clean pixels.
 
@@ -297,8 +370,13 @@ class TextureInpainter:
         feature = np.dstack([full @ GREY, .5 * (full[..., 0] - full[..., 2]),
                              .25 * base.mean(2)]).astype(np.float32)
         # A strong pattern must line up, and hides the blocks of the compression.
-        coarse = cv2.GaussianBlur(feature[..., 0], (0, 0), 1.5)
-        coarse = coarse[clean & nearby if (clean & nearby).sum() > 400 else clean]
+        some = clean & nearby if (clean & nearby).sum() > 400 else clean
+        coarse = cv2.GaussianBlur(feature[..., 0], (0, 0), 1.5)[some]
+        if rules is None and streaks is None and spread < 1.8 and np.percentile(np.abs(coarse), 80) < 2.5 and \
+                np.percentile(np.abs(cv2.blur(feature[..., 0], (13, 13))[some]), 80) < 1.6:
+            out = base.copy()
+            out[hole] += self._calm(detail, hole, plain)
+            return np.clip(np.round(out), 0, 255)
         if np.percentile(np.abs(coarse), 80) > max(1.6 * spread, 6 * jump):
             grid = 1
         # The filling may hold no colour that the paper right beside it does not have.
@@ -335,6 +413,27 @@ class TextureInpainter:
             wrong = hole & (cv2.dilate(wrong.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0)
             out[wrong] = self._plain(out, smooth, detail, hole, wrong, plain)[wrong]
         return np.clip(np.round(out if rules is None else out + rules), 0, 255)
+
+    @staticmethod
+    def _calm(detail, hole, good):
+        """Grain for even paper. No two places on it differ enough for a seam to show, so each
+        pixel takes the nearest clean place along whole blocks of the compression."""
+        h, w = hole.shape
+        ys, xs = np.nonzero(hole)
+        out, left = np.zeros((len(ys), 3), np.float32), np.arange(len(ys))
+        for k in range(1, max(h, w) // 8 + 1):
+            for dy, dx in ((8 * k, 0), (-8 * k, 0), (0, 8 * k), (0, -8 * k)):
+                y, x = ys[left] + dy, xs[left] + dx
+                fine = (y >= 0) & (y < h) & (x >= 0) & (x < w)
+                fine[fine] = good[y[fine], x[fine]]
+                out[left[fine]] = detail[y[fine], x[fine]]
+                left = left[~fine]
+            if not len(left):
+                return out
+        spare = np.argwhere(good)              # Made up from any clean pixels
+        spare = spare[np.random.default_rng(7).integers(0, len(spare), len(left))]
+        out[left] = detail[spare[:, 0], spare[:, 1]]
+        return out
 
     @staticmethod
     def _odd(source, clean, seen, hole, nearby):
