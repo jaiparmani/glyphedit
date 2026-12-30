@@ -4,6 +4,8 @@ from math import erf
 import cv2
 import numpy as np
 
+BEYOND = 14                                    # Pixels of page seen past the search
+DEEPER = 12                                    # And inside it, for a picture found with a rule
 STEP = .5                                      # Sampling distance across a side, in pixels
 _X = np.linspace(-4, 4, 801)
 _RISE = np.array([.5 + .5 * erf(v / 2 ** .5) for v in _X])
@@ -98,15 +100,30 @@ def _outward(quad, side):
     return n if n @ ((a + b) / 2 - quad.mean(0)) > 0 else -n
 
 
-def _sides(image, quad, near, far, floor, smooth):
-    """Every straight edge along each side, outermost first, as dicts."""
+def _sides(image, quad, near, far, floor, smooth, paper, deeper=0):
+    """Every straight edge along each side, outermost first, as dicts. Rules beside it are left out."""
+    ends, ruled = [far + 1] * 4, [False] * 4
+    for _ in range(3):                         # A strong rule hides faint edges: look again without it
+        out = _straight(image, quad, near + deeper, far, floor, smooth, paper, ends)
+        rules = _rules(out)
+        ruled = [was or bool(found) for was, found in zip(ruled, rules)]
+        if not any(rules):
+            break
+        ends = [min([end] + [e["at"] - 1.8 for e in found]) for end, found in zip(ends, rules)]
+    # A picture found together with a rule beside it starts further in than others
+    return [[e for e in side if not any(e is r for r in found) and (e["at"] > -near or was)]
+            for side, found, was in zip(out, rules, ruled)]
+
+
+def _straight(image, quad, near, far, floor, smooth, paper, ends):
     out = []
     for s in range(4):
         a, b, n = quad[s], quad[(s + 1) % 4], _outward(quad, s)
         length = float(np.hypot(*(b - a)))
-        u, t, strip = _strip(image, a, b, n, near, far, smooth)
+        u, t, strip = _strip(image, a, b, n, near, far + BEYOND, smooth)
         steps = _steps(strip)
-        rows, cols = np.nonzero(_tops(steps, np.maximum(floor, .1 * np.percentile(steps, 98))))
+        steps[:, t > ends[s]] = 0              # Only seen to know the page behind a rule
+        rows, cols = np.nonzero(_tops(steps, np.maximum(floor, .07 * np.percentile(steps[:, t <= ends[s]], 98))))
         v = _refined(steps, t, rows, cols)
         side = []
         for k, m, near_by in _lines(u[rows], v, rows, length):
@@ -119,8 +136,41 @@ def _sides(image, quad, near, far, floor, smooth):
                 soft=window.sum() * STEP / max(window.max(), 1e-6) / 2.5066,
                 # Colour just inside and outside of the edge, for telling rims from pictures
                 tone=lambda d, k=k, m=m, strip=strip, u=u, t=t: _tone(strip, u, t, k, m, d)))
+            side[-1]["gap"] = lambda f, e=side[-1], r=np.unique(r), strip=strip, t=t: \
+                _gap(strip[r], t, e["at"], f["at"], floor, paper)
         out.append(sorted(side, key=lambda e: -e["at"]))
     return out
+
+
+def _gap(strip, t, outer, inner, floor, paper):
+    """Whether plain page lies just outside the inner of two edges: as further out in each row, or as all around."""
+    between, beyond = (t > inner + 1.2) & (t < min(outer - 1, inner + 5)), t > outer + 1.5
+    if between.sum() < 3 or beyond.sum() < 4:
+        return False
+    line = np.median(strip, 0)
+    for page in (np.median(strip[:, beyond], 1)[:, None], paper):
+        full = np.linalg.norm(line - np.median(page.reshape(-1, 3), 0), axis=1)[t < outer + 4].max()
+        away = np.percentile(np.linalg.norm(strip[:, between] - page, axis=2), 65, axis=0)
+        bare = away < max(4, .08 * full, 1.6 * floor)
+        if (bare[1:] & bare[:-1]).any():
+            return True
+    return False
+
+
+def _rules(sides):
+    """Edges with plain page before the next clear edge inside: rules, columns and words nearby.
+
+    With the same gap on three sides it is a frame, and belongs to the picture.
+    """
+    found = []
+    for side in sides:
+        most = max((e["force"] for e in side), default=0)
+        clear = [f for f in side if f["share"] > .45 and f["force"] > .08 * most]
+        gaps = [(e, next((e["at"] - f["at"] for f in clear if 2.5 < e["at"] - f["at"] < 26 and e["gap"](f)), None))
+                for e in side]
+        found.append([(e, g, e["force"] > .15 * most and e["share"] > .6) for e, g in gaps if g])
+    frame = lambda g: sum(any(sure and abs(h - g) < max(1, .1 * g) for _, h, sure in side) for side in found) >= 3
+    return [[e for e, g, _ in side if not frame(g)] for side in found]
 
 
 def _tone(strip, u, t, k, m, d):
@@ -206,11 +256,11 @@ def _snapped(sides, quad, floor):
     # The same page lies around all four sides
     fits = lambda page: [min(((c + .8 * min(1, np.linalg.norm(p - page) / 15), e) for c, p, e in costs),
                              key=lambda f: f[0], default=(9, None)) for costs in found]
-    picks = min((fits(p) for costs in found for _, p, _ in costs), key=lambda f: sum(min(c, 2.2) for c, _ in f),
+    picks = min((fits(p) for costs in found for _, p, _ in costs), key=lambda f: sum(min(c, 2.5) for c, _ in f),
                 default=[])
-    if sum(c < 2.2 for c, _ in picks) < 3:
+    if sum(c < 2.5 for c, _ in picks) < 3:
         return None
-    return _crossing([e["line"] if c < 2.2 else (quad[i], quad[(i + 1) % 4] - quad[i])
+    return _crossing([e["line"] if c < 2.5 else (quad[i], quad[(i + 1) % 4] - quad[i])
                       for i, (c, e) in enumerate(picks)])
 
 
@@ -227,7 +277,7 @@ def outline(image, quad, loose=False):
         return None
     far = float(np.clip(short * (.08 if loose else .035), 11 if loose else 5, 40 if loose else 12))
     near = float(np.clip(short * (.12 if loose else .05), 11 if loose else 6, 60 if loose else 14))
-    pad = int(far) + 4
+    pad = int(far) + BEYOND
     x0, y0 = np.maximum(0, np.floor(q.min(0)).astype(int) - pad)
     x1, y1 = np.ceil(q.max(0)).astype(int) + pad
     view = lab(image[y0:y1, x0:x1])
@@ -240,14 +290,17 @@ def outline(image, quad, loose=False):
     outside = change[around[:, 1:] > 0]
     grain = float(np.median(outside if outside.size > 50 else change)) * 1.05
     floor = max(2.5, 3.2 * grain)
+    apart = np.ones(view.shape[:2], np.uint8)
+    cv2.fillPoly(apart, [np.round(q.mean(0) + (q - q.mean(0)) * (1 + 2 * far / short)).astype(np.int32)], 0)
+    paper = np.median(view[apart > 0] if apart.sum() > 50 else view.reshape(-1, 3), 0)
     for smooth in (3, 15):                     # Print dots need more averaging along the side
-        sides = _sides(view, q, near, far, floor, smooth)
+        sides = _sides(view, q, near, far, floor, smooth, paper, 0 if loose else DEEPER)
         if sum(map(bool, sides)) >= 3:
             break
     if loose:
         near_by = _snapped(sides, q, floor)
         exact = None if near_by is None else outline(image, near_by + (x0, y0) + .5)
-        if exact and np.abs(np.array(exact["quad"]) - (x0, y0) - .5 - near_by).max() < 6 + exact["depth"]:
+        if exact:
             return exact
     strongest = [max(side, key=lambda e: e["force"] * e["share"])["soft"] for side in sides if side]
     sharp = max(.6, float(np.median(strongest))) if strongest else 1.

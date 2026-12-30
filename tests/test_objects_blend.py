@@ -156,6 +156,32 @@ def test_marks_by_hand_find_the_true_edge(name):
             assert abs(spot["radius"] - getattr(shot, "radius", 0)) <= 2 and spot["inner"] is None, (off, spot)
 
 
+@pytest.mark.parametrize("name", ["newspaper", "coarse", "moon", "poster", "card"])
+def test_a_rule_nearby_is_never_the_edge(name):
+    """Column lines, captions' rules: neither a found picture nor one marked by hand may grow to them."""
+    shot = printed.pair(name)[0]
+    q = np.asarray(shot.where, float)
+    u, v = (e / np.hypot(*e) for e in (q[1] - q[0], q[3] - q[0]))
+    grow = np.array([-u - v, u - v, u + v, v - u])
+    for gap, side, span in ((None, None, None), (6, "bottom", (0, 1)), (6, "left", (0, 1)), (12, "left", (0, 1)),
+                            (12, "bottom", (.05, .5)), (18, "bottom", (0, 1))):
+        image = printed.ruled(shot, gap, side, span)[0] if gap else shot.image
+        for off, loose in ((0, False), (-3, False), (3, False), (0, True), (-8, True), (8, True)):
+            spot = place.outline(image, q + grow * off, loose)
+            assert np.abs(np.array(spot["quad"]) - q).max() < 1, (gap, side, off, loose, spot)
+            assert (spot["inner"] is not None) == (name == "card")
+
+
+@pytest.mark.parametrize("gap", [6, 12, 18])
+def test_a_rule_nearby_is_never_erased(pages, gap):
+    shot, ideal, new = printed.pair("newspaper")
+    ideal.image, _ = printed.ruled(ideal, gap)
+    shot.image, rule = printed.ruled(shot, gap)
+    _, _, (_, shown), _ = swap(shot, new)
+    assert np.abs(shown.astype(int) - shot.image)[rule].max() < 12
+    assert measure(shown, ideal.image, shot.where)["edge"] <= LIMITS["newspaper"][1]  # Clean paper before it
+
+
 def test_no_trace_of_the_old_border(pages):
     """A picture of the paper's own colour must simply vanish, without a hairline."""
     shot, _, _ = printed.pair("magazine")

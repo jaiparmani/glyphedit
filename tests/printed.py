@@ -434,6 +434,19 @@ def huge(picture):
     return shot
 
 
+def ruled(shot, gap, side="bottom", span=(0, 1), wide=2):
+    """The same page with a rule beside the picture, `gap` pixels away: (image, mask of the rule)."""
+    q = np.asarray(shot.where, float)
+    a, b, inner = dict(bottom=(q[3], q[2], q[0]), left=(q[0], q[3], q[1]))[side]
+    out = a - inner
+    ends = [a * (1 - t) + b * t + out / np.hypot(*out) * gap for t in span]
+    mask = np.zeros(shot.image.shape[:2], np.uint8)
+    cv2.line(mask, *(tuple(int(v) for v in np.round(p * 16)) for p in ends), 255, wide, cv2.LINE_AA, 4)
+    soft = cv2.GaussianBlur(mask, (0, 0), .6)[..., None] / 255
+    ink = np.percentile(shot.image.reshape(-1, 3), 1, axis=0)
+    return np.clip(shot.image * (1 - soft) + ink * soft, 0, 255).astype(np.uint8), mask > 0
+
+
 SCENES = dict(newspaper=newspaper, magazine=magazine, matte=matte, poster=poster, blocky=blocky, dark=dark,
               screenshot=screenshot, card=card, tiny=tiny, huge=huge, report=report, copied=copied,
               coarse=lambda p: newspaper(p, 8.4, 45), fine=lambda p: newspaper(p, 3.4, 45, .6),

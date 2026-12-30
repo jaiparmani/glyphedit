@@ -876,15 +876,23 @@ def _stains(page, d, square, reach, noise, wide=6):
     other = (ring & (np.abs(calm - far).max(2) > least)).astype(np.uint8)
     other = cv2.dilate(other, np.ones((2 * wide + 5,) * 2, np.uint8)) > 0
     around = _spread_fast(page, square <= -reach - wide)
-    marks = near & ~other & (np.abs(calm - around).max(2) > least)
-    if not marks.any():
-        return marks
-    # It must touch the picture, and gets a margin for its own soft edge.
-    count, labels = cv2.connectedComponents((marks | (d > -reach)).astype(np.uint8), connectivity=8)
-    joined = np.zeros(count, bool)
-    joined[np.unique(labels[d > -reach])] = True
-    marks &= joined[labels]
+    away = np.abs(calm - around).max(2)
+    # It starts at the picture and fades outwards; a rule close by is darker further out.
+    level = np.where(d > -reach, away, 0).astype(np.float32)
+    for _ in range(int(1.5 * wide) + 2):
+        level = np.where(near & (away < 1.1 * (more := cv2.dilate(level, np.ones((3, 3), np.uint8))) + 3),
+                         np.minimum(away, more), level)
+    rule = (near & (away > least) & (level == 0)).astype(np.uint8)
+    other |= cv2.dilate(rule, np.ones((5, 5), np.uint8)) > 0
+    marks = near & ~other & (away > least)
     return (cv2.dilate(marks.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0) & near & ~other
+
+
+def _thin(page, light, least, size=11):
+    """Rules and words on the page: marks too thin to be paper."""
+    grey, kernel = _blur(page @ LUMA, .5), np.ones((size, size), np.uint8)
+    away = cv2.morphologyEx(grey, cv2.MORPH_CLOSE if light else cv2.MORPH_OPEN, kernel) - grey
+    return cv2.dilate((np.abs(away) > least).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
 
 
 def replace(image, look, art, edit, spot):
@@ -926,7 +934,10 @@ def replace(image, look, art, edit, spot):
             square = depth(shape, 0, False, box) if spot["radius"] and not spot["oval"] else d
             stain = _stains(page, d, square, reach, look.camera.noise)
             touched |= stain
-            behind = np.where((edge | stain)[..., None], _spread_fast(page, (d <= -reach) & ~stain), page)
+            known = (d <= -reach) & ~stain
+            noise = float(look.camera.noise.strength.max()) if look.camera.noise is not None else 0.
+            known &= ~_thin(page, float(look.paper.level @ LUMA) > 110, 9 + 3 * noise) | (d < -reach - 12)
+            behind = np.where((edge | stain)[..., None], _spread_fast(page, known), page)
         m = mask[..., None]
         clean = np.where(touched[..., None], behind * (1 - m) + colour * m, page)
         out = look.develop(clean, box, np.where(touched, grain, 0).astype(np.float32))
