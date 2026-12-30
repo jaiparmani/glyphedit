@@ -370,3 +370,18 @@ def test_what_lies_behind_words_stays_when_they_change(opened, kind, old, new, m
     seen = near & ~letters(before, 3)
     lost = np.abs(soft(after) - soft(before)).max(2)[seen] > 20
     assert lost.mean() < .08, lost.mean()
+
+
+@pytest.mark.parametrize("dot", [True, False])
+def test_words_on_flat_colours_of_a_screenshot_can_be_read(opened, dot):
+    """The ground has one exact colour there, so no part of it is darker than the rest."""
+    sheet = Sheet(560, 90, (235, 235, 235) if dot else (255, 244, 214))
+    if dot:
+        spot = cv2.circle(np.zeros((90, 560), np.uint8), (285, 43), 6, 255, -1)
+        sheet.base[spot > 0] = 24, 90, 188
+    else:
+        sheet.base[34:36] = sheet.base[:, 213:367] = 220, 53, 69
+    sheet.text(40, 55, "Delivery to the market today", "opensans/OpenSans[wdth,wght].ttf",
+               27 if dot else 22, (60, 64, 72) if dot else (26, 115, 232))
+    _, before, after = edited(opened, sheet.finish(0, 0))
+    assert not np.array_equal(before, after)

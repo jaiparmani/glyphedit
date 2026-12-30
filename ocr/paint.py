@@ -236,7 +236,7 @@ def _ground(image, line):
         if axis @ LUMA > 0:                    # Does the picture darken the ink, as a stamp on top does?
             low, high = np.percentile(light, (1, 90))
             dark = light < low + .3 * (high - low)
-            other = colours(dark if dark.sum() > 12 else light < np.percentile(light, 25))
+            other = colours(dark if dark.sum() > 12 else light <= np.percentile(light, 25))
             x, y = (np.log((m + 6) / (n + 6)) for m, n in zip(other, (paper, ink)))
             through = float(np.clip(2 * (x @ y) / max(x @ x, 1e-6) - .6, 0, 1)) if x @ x > .1 else 0.0
             if lines is not None:                          # There is too little of a thin line to tell. Stamps let ink through
