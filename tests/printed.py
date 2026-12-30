@@ -380,6 +380,28 @@ def terrace(picture):
     return shot
 
 
+def laid(picture):
+    """A photo with whites of its own on a greyish page: lighter than the paper, rougher in the shadows."""
+    sheet = Sheet(900, 760, (234, 232, 226))
+    text(sheet, 90, 640, 3, 24, 38)
+    sheet.base[120:540, 90:730] = 8 + fit(picture, 640, 420) * .96
+    shot = sheet.finish(.8, 0, 12)
+    shot.where = box(90, 120, 640, 420)
+    grain = np.random.default_rng(12).normal(size=shot.image.shape[:2]).astype(np.float32)
+    rough = 2.2 * (234 / np.maximum(shot.image @ np.float32([.299, .587, .114]), 20)) ** .6
+    shot.image = np.clip(shot.image + (cv2.GaussianBlur(grain, (0, 0), .6) * rough)[..., None], 0, 255)
+    shot.image = jpeg(shot.image.round().astype(np.uint8), 88)
+    return shot
+
+
+def blossoms():
+    """What `laid` had before: lavender blossoms, bluer than its paper, on a dark ground."""
+    out = scenes.dusk(1280, 840) // 3 + 4
+    for x, y in ((200, 180), (620, 300), (1000, 200), (420, 620), (900, 640)):
+        cv2.circle(out, (x, y), 85, (238, 234, 252), -1, cv2.LINE_AA)
+    return out
+
+
 def card(picture):
     """A club card with a drawn portrait: rounded corners, a white rim and a small format."""
     sheet = Sheet(900, 560, (222, 232, 226))
@@ -515,7 +537,7 @@ SCENES = dict(newspaper=newspaper, magazine=magazine, matte=matte, poster=poster
               coarse=lambda p: newspaper(p, 8.4, 45), fine=lambda p: newspaper(p, 3.4, 45, .6),
               moon=blocky, backdrop=matte, night=copied, nightnews=newspaper, neutral=neutral,
               darkshot=darkshot, savedshot=savedshot, terrace=terrace, phone=phone, darkpage=darkpage,
-              orchard=orchard, dimphone=dimphone, slanted=slanted, leaflet=leaflet, recopied=recopied, gazette=gazette,
+              orchard=orchard, dimphone=dimphone, slanted=slanted, leaflet=leaflet, recopied=recopied, gazette=gazette, laid=laid,
               paleold=lambda p: newspaper(p, 4, 45, .8, (.03, .95)),
               veryfine=lambda p: newspaper(p, 2.5, 45, .8, (.22, .92)))
 
@@ -541,6 +563,8 @@ def pair(name, old=None, new=None):
         old = trees() if old is None else old
     if name == "leaflet":
         old = textured() if old is None else old
+    if name == "laid":
+        old = blossoms() if old is None else old
     if name == "gazette":
         old = lighthouse() if old is None else old
     if name == "paleold":                      # The old picture was pale; the new one has deep shadows

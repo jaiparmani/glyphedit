@@ -315,12 +315,16 @@ def outline(image, quad, loose=False):
     seen = _crossing([line or (q[i], q[(i + 1) % 4] - q[i]) for i, line in enumerate(lines)])
     if seen is None:
         return _measured(image, q, loose)
-    exact = _measured(image, seen, not all(lines))
+    for around, wide in ((q, loose), (seen, not all(lines))):
+        exact = _measured(image, around, wide)
+        if exact is None or exact["oval"]:
+            continue
+        near = [exact[k] and np.abs(_apart(np.array(exact[k]), seen)) < .4 * pitch + .3 for k in ("quad", "inner")]
+        if any(n is not None and all(n | [not line for line in lines]) for n in near):
+            return exact
     if exact is None or exact["oval"]:         # Too pale to see by tone
         exact = dict(quad=seen.tolist(), inner=None, depth=0., radius=0., inside=0., oval=False, soft=.7)
-    near = [exact[k] and np.abs(_apart(np.array(exact[k]), seen)) < .4 * pitch + .3 for k in ("quad", "inner")]
-    if any(n is not None and all(n | [not line for line in lines]) for n in near):
-        return exact
+        near = [np.ones(4, bool)]
     own = np.array(exact["quad"])
     sides = [(own[i], own[(i + 1) % 4] - own[i]) if near[0][i] else line or (q[i], q[(i + 1) % 4] - q[i])
              for i, line in enumerate(lines)]

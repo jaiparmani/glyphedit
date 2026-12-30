@@ -702,9 +702,12 @@ def _stock(image, sheet, level, grain):
     h, w = sheet.small.shape[:2]
     small = cv2.resize(image[y0:y1, x0:x1], (w, h), interpolation=cv2.INTER_AREA).astype(np.float32)
     rel = small / np.maximum(sheet.small, 1)
-    over = (rel @ LUMA) > 1.035 + .5 * grain / max(level @ LUMA, 1)
+    light = rel @ LUMA
+    near = np.abs(light - 1)[np.abs(light - 1) < .12]
+    uneven = min(1.48 * float(np.median(near)), .025) if len(near) else 0.  # Clouds in old paper are no white boxes
+    over = light > 1 + max(.035 + .5 * grain / max(level @ LUMA, 1), 3.5 * uneven)
     if over.mean() > .003:                     # White rims or boxes on the page
-        share = np.percentile(rel[over], 92, axis=0)
+        share = np.percentile(rel[over], 96, axis=0)
         return np.minimum(level * share, 255)
     strong = (level.max() - level.min()) / max(level.max(), 1)
     pull = np.clip((strong - .14) / .12, 0, 1)  # No paper has a strong colour
@@ -738,6 +741,8 @@ def _reach(image, quad, sheet, white, black, dots, cam):
     sure = np.clip((high - low - .25) / .25, 0, 1)  # A dull picture may not use all tones
     # Only a sizable dark area tells how dark the screen gets. Else expect nearly the ink itself.
     deep = np.clip(((calm[inside] - ink) / max(bare - ink, 1) < low + .06).mean() / .04 - .25, 0, 1)
+    if dots:                                   # A dull picture's darkest tone is lighter than the screen's
+        low = min(low, float(np.interp(period, (2.5, 3.4, 4.5), (.3, .09, .05))))
     low = fine * (sure * deep * low + (1 - sure * deep) * min(low, .05))
     high = 1 - fine * (1 - (sure * high + (1 - sure) * max(high, .92)))
     return (float(low), float(high)) if low > .02 or high < .98 else None
@@ -781,6 +786,7 @@ def _inks(image, crop, corner, small, q, sheet, old, cam):
     """White, black and how grey the print is."""
     grain = float(cam.noise.strength.max()) if cam.noise is not None else 0.
     level = np.float32(sheet.level)
+    calm = float(np.interp(level @ LUMA, cam.noise.level, cam.noise.strength)) if grain else 0.
     bright = _blur(small, .8)
     top = float(np.percentile(bright @ LUMA, 99))
     pale = level @ LUMA > max(95, .72 * top)   # Print on light paper, not on a dark page
@@ -793,7 +799,7 @@ def _inks(image, crop, corner, small, q, sheet, old, cam):
         whites = whites @ LUMA + (whites - whites @ LUMA) * .1 * whites.max() / np.ptp(whites)
     white = level if pale else whites
     if pale and not dim:                       # A strong colour in poor light is the light's
-        white = _stock(image, sheet, level, grain)
+        white = _stock(image, sheet, level, calm)
     # The darkest marks on the page are ink. The old picture's own colours say nothing about it.
     away = np.ones(crop.shape[:2], np.uint8)
     if old:
@@ -818,7 +824,7 @@ def _inks(image, crop, corner, small, q, sheet, old, cam):
     tint = np.clip(white / max(white @ LUMA, 1), .6, 1.5)
     page = float(np.percentile(_odd(_blur(small, 1.2), tint), 99.5))
     alone = 1 - np.clip((page - 11) / 10, 0, 1)
-    cast = .5 if pale else 1.
+    cast, lighter = .5 if pale else 1., 0.
     if old:
         x0, y0, x1, y1 = box = _grow(bounds(q), 0, image.shape)
         k = min(1., 500 / max(x1 - x0, y1 - y0, 1))
@@ -838,9 +844,19 @@ def _inks(image, crop, corner, small, q, sheet, old, cam):
                 white = np.full(3, np.clip(max(high.max(), white @ LUMA), 0, 255), np.float32)
                 black = np.minimum(black, low) * .6
             else:
-                ink = black @ LUMA
-                if low < ink:
-                    black = black * max(low, 1) / max(ink, 1)
+                ink, k = black @ LUMA, 0.
+                least = np.percentile(seen, .4, axis=0).min()
+                if pale and not dim and np.ptp(seen, axis=1).max() > 1 and \
+                        (high - white).max() > 3 + .5 * calm:
+                    # Bluer than ink on this cream paper can be: laid on it, with a white and black of its own
+                    own = float(high.max())
+                    k = float(np.clip((own / (white @ LUMA) - .94) / .05, 0, 1))
+                    top = float(np.percentile(bright.max(-1), 99.5))
+                    lighter = max(own, white @ LUMA)
+                    lighter += .5 * k * max(0., top - lighter)
+                share = min(low / max(ink, 1), least / max(black.min(), 1))
+                if share < 1 or k:             # No colour of a print is darker than its black
+                    black = black * np.clip(share, .04, 1) * (1 - .4 * k)
                 elif low < ink + 45:
                     # Newsprint is lighter than its words. A colour picture may just have had no black.
                     black = black + (low - ink) * (.25 if np.ptp(seen, axis=1).max() < 1 else .08)
@@ -848,6 +864,8 @@ def _inks(image, crop, corner, small, q, sheet, old, cam):
                 cast = 1.
             elif pale:
                 cast = _cast(seen, white, white / max(white @ LUMA, 1))
+            if lighter > white @ LUMA:
+                white, cast = np.full(3, min(lighter, 255), np.float32), 1.
             tones = np.percentile(_odd(seen, tint), 98)
             busy = np.ptp(np.percentile(seen @ LUMA, (5, 95))) > 40
             if busy:                           # A flat old picture tells nothing about the inks
