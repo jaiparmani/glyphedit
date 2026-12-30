@@ -2,6 +2,9 @@
 const meta = typeof document === 'undefined' ? null : document.querySelector<HTMLMetaElement>('meta[name="engine"]')
 export const inBrowser = meta?.content === 'browser'
 
+/** Phones and tablets close a page that uses much memory, so the engine takes less there. */
+export const isSmall = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
+
 export interface EngineState {
   progress: { text: string; share: number | null } | null
   /** False when documents are lost with the tab. Null until known. */
@@ -40,7 +43,7 @@ let last = 0
 
 function connect(): Worker {
   if (worker) return worker
-  worker = new Worker(new URL(`worker.js?v=${meta?.dataset.version ?? ''}`, document.baseURI))
+  worker = new Worker(new URL(`worker.js?v=${meta?.dataset.version ?? ''}${isSmall ? '&small=1' : ''}`, document.baseURI))
   worker.onmessage = ({ data }: MessageEvent<Reply>) => {
     if (data.progress) {
       const { text, share } = data.progress

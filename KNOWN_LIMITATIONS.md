@@ -25,6 +25,8 @@
 - A covered part of a scan can be recovered from the PDF. Do not use GlyphEdit for redaction.
 
 ## Phones
+- In the browser version, photos over 12 megapixels are opened at a smaller size, and exports have that size. The chosen file is not changed.
+- In the browser version, text is read on one processor core, because the graphics path needs over 2 GB. A photo takes well over ten seconds to read. Phones with little free memory may still close the page.
 - Tested on the iPhone 17e **Simulator** with iOS 27.2 and in emulated WebKit. No physical iPhone was tested, and no iPhone 16e simulator was available. Pinch was tested only in emulation. Picking a PDF in Files and slow networks were not tested in the Simulator.
 
 ## Hosted version
@@ -32,6 +34,7 @@
 - It looks for text at up to 1600 px, so very small print on large scans is found less often than in the desktop version. The browser version does the same.
 
 ## Speed
+- The browser version loads its engine on every visit, which takes some seconds even when everything is cached.
 - Matching later lines takes more processor time than before (median 0.6 s, was 0.3–0.5 s).
 - Replacing one word 18 times on one page takes about 25 s of processor time, and longer on a busy computer. It took about 10 s before the more natural printing was added.
 

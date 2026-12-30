@@ -1,7 +1,8 @@
-import { address } from '../backend'
+import { address, inBrowser, isSmall } from '../backend'
 
 const cache = new Map<string, Promise<HTMLImageElement>>()
-const KEEP = 6
+/** A photo takes 50 MB once decoded. Three are needed at once while a picture is moved. */
+const KEEP = inBrowser && isSmall ? 3 : 6
 
 async function decode(path: string): Promise<HTMLImageElement> {
   const { url, release } = await address(path)

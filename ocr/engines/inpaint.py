@@ -6,6 +6,9 @@ import cv2
 import numpy as np
 
 
+ROOM = None                                    # Most pixels to fill at once. None: no limit
+
+
 def wide_blur(image, sigma):
     """Gaussian blur. Wide ones work on a small copy, which looks the same and is far quicker."""
     h, w = image.shape[:2]
@@ -130,9 +133,39 @@ class TextureInpainter:
             out, left = self._exact(image, hole, blocked)
         elif (paper := self._compressed(image, hole, blocked)) is not None:
             out[hole], left = paper, hole & False
-        if left.any():
-            out[left] = self._copied(image.astype(np.float32), left, blocked)[left]
+        for part, inner in self._parts(left):
+            hole = left[part].copy()
+            hole[:, :inner.start], hole[:, inner.stop:] = False, False
+            if hole.any():
+                # What other parts remove is still ink here, so it stays blocked.
+                out[part][hole] = self._copied(image[part].astype(np.float32), hole, blocked[part])[hole]
         return out
+
+    @staticmethod
+    def _parts(hole):
+        """Areas to fill one after another, with their inner columns, where memory is short.
+
+        Wide areas are cut between words, where nothing is removed, so no seam can show.
+        """
+        h, w = hole.shape
+        whole = [((slice(0, h), slice(0, w)), slice(0, w))]
+        if not ROOM or h * w <= ROOM or w < 1.5 * h or not hole.any():
+            return whole
+        margin = int(.35 * h)                  # Paper to copy from on both sides
+        width = max(ROOM / h - 2 * margin, h / 2)
+        clear = np.flatnonzero(~hole.any(0))
+        cuts = [0]
+        for k in range(1, int(np.ceil(w / width))):
+            at = k * w / np.ceil(w / width)
+            near = clear[np.abs(clear - at) < width / 3]
+            if len(near):
+                cuts.append(int(near[np.abs(near - at).argmin()]))
+        cuts = sorted(set(cuts)) + [w]
+        parts = []
+        for a, b in zip(cuts, cuts[1:]):
+            x0, x1 = max(0, a - margin), min(w, b + margin)
+            parts.append(((slice(0, h), slice(x0, x1)), slice(a - x0, b - x0)))
+        return parts
 
     # Pages drawn by a computer --------------------------------------------------------------
 
@@ -281,6 +314,7 @@ class TextureInpainter:
         busy = [np.abs(feature[..., 0] - cv2.GaussianBlur(feature[..., 0], (0, 0), 1.5)), np.abs(feature[..., 0])]
         busy = self._smooth(np.dstack(busy), trust == 1, max(4, .5 * depth))
         field, g, strain = self._assign(feature, np.log(busy + .3 * spread), hole, trust, clean, depth, shifts, spread, limits)
+        del feature, busy, limits, low, high    # Large, and memory is short on phones
         level = self._level(detail, full, hole, trust, clean, shifts, field, g)
         big = lambda m: np.repeat(np.repeat(m, g, 0), g, 1)[:h, :w]
         # Grain hides a clean cut. A strong pattern does not, so there the areas fade into each other.
@@ -630,10 +664,13 @@ class TextureInpainter:
         level = abs(turn - upright * np.sign(turn) * np.pi / 2) < .012
         field, weight = detail * trust[..., None], trust
         if not level:
-            size = int(np.hypot(h, w)) + 4
+            # Just large enough for the turned area. A line of text is long and thin, so a square
+            # would be many times larger.
+            c, s = abs(np.cos(turn)), abs(np.sin(turn))
+            wide, tall = int(w * c + h * s) + 4, int(w * s + h * c) + 4
             m = cv2.getRotationMatrix2D((w / 2, h / 2), np.degrees(turn), 1)
-            m[:, 2] += size / 2 - w / 2, size / 2 - h / 2
-            field, weight = (cv2.warpAffine(v, m, (size, size)) for v in (field, weight))
+            m[:, 2] += wide / 2 - w / 2, tall / 2 - h / 2
+            field, weight = (cv2.warpAffine(v, m, (wide, tall)) for v in (field, weight))
         flip = level and upright
         across = (1, 5) if flip else (5, 1)
         field, weight = (cv2.GaussianBlur(v, across[::-1], .7, borderType=cv2.BORDER_CONSTANT) for v in (field, weight))

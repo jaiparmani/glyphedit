@@ -81,6 +81,7 @@ It differs from the version you run yourself:
 - **First visit.** It downloads the engine, the fonts (18 MB) and, when you first open an image, the recognition models (81 MB). The browser keeps them for later visits. Program files come from the jsDelivr CDN.
 - **Fonts.** Only the 408 bundled font faces are matched, because a web page cannot read the fonts installed on your computer.
 - **Storage.** Documents are kept in this browser's own storage. Clearing site data deletes them, and only one open tab can save.
+- **Phones.** Photos over 12 megapixels are opened at a smaller size, and reading is slower than on a computer.
 - **Recognition.** Text is located on a copy of at most 1600 pixels, so very small print on a large scan can be missed.
 
 After starting the app once, `sh build_site.sh` creates `_site/`, which any static host can serve. Set `PYTHON` to use another interpreter. The recognition models are not in the main branch: the script takes them from the `gh-pages` branch, and `tools/convert_models.py` makes them again from the PaddleOCR originals. The first build takes about two minutes, mostly for the web fonts.

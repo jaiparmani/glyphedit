@@ -176,6 +176,11 @@ output { min-width: 48px; text-align: center; font-variant-numeric: tabular-nums
 
 .canvas { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none;
   background: radial-gradient(var(--canvas-dot) 1px, transparent 1px) 0 0 / 18px 18px, var(--canvas-bg); }
+.peek { position: absolute; pointer-events: none; }
+.opening { flex: 1; min-height: 0; height: 80dvh; display: grid; grid-template-rows: minmax(0, 1fr) auto; justify-items: center; gap: 12px; padding: 16px;
+  background: radial-gradient(var(--canvas-dot) 1px, transparent 1px) 0 0 / 18px 18px, var(--canvas-bg); }
+.opening img { max-width: 100%; max-height: 100%; min-height: 0; align-self: center; object-fit: contain; }
+.opening p { display: flex; align-items: center; gap: 10px; margin: 0 0 84px; }
 textarea.inline {
   position: absolute; left: 0; top: 0; transform-origin: 0 0; margin: 0; padding: 0; border: 0; border-radius: 0;
   background: transparent; color: transparent; -webkit-text-fill-color: transparent; resize: none; overflow: hidden;

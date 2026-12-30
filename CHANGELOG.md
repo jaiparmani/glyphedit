@@ -7,6 +7,13 @@
 
 ## 2026-12-29
 
+### Speed and phones (browser version)
+- A photo is on screen as soon as it is chosen, while the editor is still loading.
+- Phones: the text recognition runs in a worker that ends after each page, PDF tools load only when needed, and large areas are repaired in parts. Opening a photo no longer takes several gigabytes of memory.
+- Phones: photos over 12 megapixels are opened at a smaller size, and the editor says so.
+- Computers without a usable graphics card read text on several processor cores.
+- The first click on a line no longer waits for its background and letters to be prepared.
+
 ### Hindi
 - Hindi and mixed Hindi and English lines in scans are read, matched to a font and edited, in the desktop, server and browser versions.
 - The script is chosen for every line. English lines are read as before.

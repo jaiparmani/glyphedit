@@ -2,6 +2,8 @@ import { useSyncExternalStore } from 'react'
 import { ApiError, api, imageUrl, isAbort, type NewObject, type PreviewResult } from '../api'
 import { bounds, moveQuad, toPage, type View } from '../geometry'
 import type { Doc, Fit, FontInfo, Level, ObjectResult, PageObject, Point, Quad, Region, Style, Typography } from '../types'
+import { inBrowser, isSmall } from '../backend'
+import { countPixels, isShowable } from './files'
 import { loadImage } from './images'
 import { Latest } from './latest'
 import { center, placeNew, type Draft, type Guide } from './objects'
@@ -26,6 +28,8 @@ export interface State {
   detectFailed: boolean
   /** What is being waited for, if anything. */
   busy: string | null
+  /** The chosen picture, shown until the editor has its own copy ready. */
+  peek: { url: string | null; name: string } | null
   error: string | null
   /** Does again what just failed, when that makes sense. */
   retry: (() => void) | null
@@ -75,7 +79,7 @@ export interface State {
 }
 
 const initial: State = {
-  doc: null, page: 0, regions: [], detecting: false, detectFailed: false, busy: null, error: null, retry: null, retryLabel: null,
+  doc: null, page: 0, regions: [], detecting: false, detectFailed: false, busy: null, peek: null, error: null, retry: null, retryLabel: null,
   level: 'line', outlines: true, session: null, editing: false, typography: null, measuring: false, patch: null,
   previewing: false, fonts: [], hosted: false, adjust: false, perspective: false, compare: false,
   view: { scale: 1, x: 0, y: 0 }, reveal: null,
@@ -507,7 +511,23 @@ export function createStore() {
       pendingPages: [], scanning: null, locked: null,
     })
     history.replaceState(null, '', hashFor(doc.id, page))
+    // The engine answers one request at a time: first what is seen, then what takes long.
+    void loadImage(imageUrl(doc.id, page, doc.pages[page].version)).catch(() => undefined)
     void detect().then(loadObjects)
+  }
+
+  /** Show a chosen picture at once. Getting the engine ready can take a while. */
+  function peek(file: File | null) {
+    const old = get().peek
+    if (old?.url) URL.revokeObjectURL(old.url)
+    if (!old && !file) return
+    const now = file && { url: null, name: file.name }
+    set({ peek: now })
+    if (!file) return
+    // Showing a very large photo takes more memory than a phone has to spare.
+    void (isSmall ? countPixels(file) : Promise.resolve(0)).catch(() => null).then((pixels) => {
+      if (get().peek === now && pixels !== null && pixels < 16e6) set({ peek: { url: URL.createObjectURL(file), name: file.name } })
+    })
   }
 
   async function open(label: string, load: () => Promise<Doc>, page = 0) {
@@ -537,11 +557,14 @@ export function createStore() {
     change,
     fail,
     cancel: closeSession,
+    peeked: () => peek(null),
     openFile: (file: File, password?: string) =>
       open('Opening your file…', async () => {
+        if (inBrowser) peek(!get().doc && isShowable(file) ? file : null)
         try {
           return await api.upload(file, password)
         } catch (error) {
+          peek(null)
           if (!(error instanceof ApiError) || error.status !== 401 || !error.message.includes('password')) throw error
           set({ locked: { file, wrong: password !== undefined } })
           throw new DOMException('Waiting for the password', 'AbortError')
@@ -552,6 +575,7 @@ export function createStore() {
     async close() {
       if (!(await commit()) || !(await settle())) return
       dropSelection()
+      peek(null)
       opening++
       epoch++
       detectAbort?.abort()

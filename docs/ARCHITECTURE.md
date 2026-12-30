@@ -102,6 +102,11 @@ An exact edit adds a PDF revision. An image edit changes `edits`. Undo and redo 
 
 - The worker loads Pyodide and calls the same `/api` routes through a small ASGI bridge, so both versions share one implementation.
 - `ocr/engines/onnx.py` holds recognition as a generator that yields each model input and receives the output. ONNX Runtime drives it directly in Python. In the browser the worker drives it, because model calls there are asynchronous: a request that needs an unread page stops with `Unread`, the worker runs the models, and the request runs again.
+- The models run in `pages/reader.js`, a second worker. WebAssembly memory never shrinks while its worker lives, so phones end this one after each page. Phones also use the processor only and never hold both large models at once.
+- `bridge.configure(small)` sets the limits for phones: cache sizes, the size of the parts looked at, and the largest photo.
+- PyMuPDF and the HEIC reader are loaded when a request first needs them. `bridge.missing` checks this before any change is made.
+- Work that is likely to be needed next waits in `bridge.waiting` and is done by `rest()` while no request is open.
+- WebAssembly threads need cross-origin isolation headers, which GitHub Pages cannot send. `pages/isolate.js`, a service worker, adds them. `frontend/src/threads.ts` registers it only on computers without a usable graphics card.
 - HarfBuzz comes as a wheel for the Python inside Pyodide, next to the other packages in `engine/`.
 - Documents live in IndexedDB. A Web Lock lets only one tab save.
 - Fonts are measured at build time. The editor loads each face as a small web font, while the engine uses the complete files.

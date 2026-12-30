@@ -19,7 +19,7 @@ fi
     npx vite build --base ./ --outDir ../_site --emptyOutDir --logLevel warn)
 mkdir -p _site/engine _site/models _site/classic/engine
 cp models/* _site/models/
-cp pages/worker.js _site/
+cp pages/*.js _site/
 
 wheel() {
     "$python" -m pip download --quiet --no-deps --only-binary=:all: --dest "$1" \
@@ -37,7 +37,7 @@ wheel _site/engine python-multipart
 
 # Versioned addresses stop browsers mixing cached files from different builds.
 hash() { cat "$@" | git hash-object --stdin | cut -c1-12; }
-version=$(hash _site/engine/*.* _site/worker.js _site/models/*)
+version=$(hash _site/engine/*.* _site/worker.js _site/reader.js _site/download.js _site/models/*)
 sed "s/name=\"engine\" content=\"server\"/name=\"engine\" content=\"browser\" data-version=\"$version\"/" \
     _site/index.html > _site/index.tmp
 mv _site/index.tmp _site/index.html

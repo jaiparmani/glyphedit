@@ -157,6 +157,8 @@ export interface Doc {
   blocked: string | null
   /** The PDF's owner does not allow changes. */
   restricted: boolean
+  /** Width and height of the photo before it was made smaller to fit in a phone's memory. */
+  reduced?: [number, number] | null
 }
 
 export interface Match {
