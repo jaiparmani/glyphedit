@@ -111,11 +111,11 @@ def _around(hole, reach):
                          borderType=cv2.BORDER_CONSTANT) > .5
 
 
-def bridged(image, hole, blocked, grain=True):
+def bridged(image, hole, blocked, grain=True, turns=16):
     """Fill narrow gaps in a picture: its edges run on across them, straight from side to side.
 
     Along an edge both sides of a gap look alike, and across it they do not. So each pixel looks
-    in many directions and believes those where the nearest pixels on both sides agree.
+    in `turns` directions and believes those where the nearest pixels on both sides agree.
     """
     source = image.astype(np.float32)
     ys, xs = np.nonzero(hole)
@@ -129,7 +129,7 @@ def bridged(image, hole, blocked, grain=True):
     reach = int(5 * depth + 8)
     free = ~blocked
     ways = []
-    for turn in np.arange(WAYS) * np.pi / WAYS:
+    for turn in np.arange(turns) * np.pi / turns:
         sides = []
         for way in (1, -1):
             dx, dy = way * np.cos(turn), way * np.sin(turn)
@@ -182,9 +182,6 @@ def bridged(image, hole, blocked, grain=True):
             if not len(left):
                 break
     return out
-
-
-WAYS = 16                                      # Directions to look in for the other side of a gap
 
 
 class TextureInpainter:
@@ -340,8 +337,13 @@ class TextureInpainter:
         feature = np.dstack([full @ GREY, .5 * (full[..., 0] - full[..., 2]),
                              .25 * base.mean(2)]).astype(np.float32)
         # A strong pattern must line up, and hides the blocks of the compression.
-        coarse = cv2.GaussianBlur(feature[..., 0], (0, 0), 1.5)
-        coarse = coarse[clean & nearby if (clean & nearby).sum() > 400 else clean]
+        some = clean & nearby if (clean & nearby).sum() > 400 else clean
+        coarse = cv2.GaussianBlur(feature[..., 0], (0, 0), 1.5)[some]
+        if rules is None and streaks is None and spread < 1.8 and np.percentile(np.abs(coarse), 80) < 2.5 and \
+                np.percentile(np.abs(cv2.blur(feature[..., 0], (13, 13))[some]), 80) < 1.6:
+            out = base.copy()
+            out[hole] += self._calm(detail, hole, plain)
+            return np.clip(np.round(out), 0, 255)
         if np.percentile(np.abs(coarse), 80) > max(1.6 * spread, 6 * jump):
             grid = 1
         # The filling may hold no colour that the paper right beside it does not have.
@@ -377,6 +379,27 @@ class TextureInpainter:
             wrong = hole & (cv2.dilate(wrong.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0)
             out[wrong] = self._plain(out, smooth, detail, hole, wrong, plain)[wrong]
         return np.clip(np.round(out if rules is None else out + rules), 0, 255)
+
+    @staticmethod
+    def _calm(detail, hole, good):
+        """Grain for even paper. No two places on it differ enough for a seam to show, so each
+        pixel takes the nearest clean place along whole blocks of the compression."""
+        h, w = hole.shape
+        ys, xs = np.nonzero(hole)
+        out, left = np.zeros((len(ys), 3), np.float32), np.arange(len(ys))
+        for k in range(1, max(h, w) // 8 + 1):
+            for dy, dx in ((8 * k, 0), (-8 * k, 0), (0, 8 * k), (0, -8 * k)):
+                y, x = ys[left] + dy, xs[left] + dx
+                fine = (y >= 0) & (y < h) & (x >= 0) & (x < w)
+                fine[fine] = good[y[fine], x[fine]]
+                out[left[fine]] = detail[y[fine], x[fine]]
+                left = left[~fine]
+            if not len(left):
+                return out
+        spare = np.argwhere(good)              # Made up from any clean pixels
+        spare = spare[np.random.default_rng(7).integers(0, len(spare), len(left))]
+        out[left] = detail[spare[:, 0], spare[:, 1]]
+        return out
 
     @staticmethod
     def _odd(source, clean, seen, hole, nearby):

@@ -195,7 +195,7 @@ def _ground(image, line):
         alone = ((stamp > .3) & (text < .3)).astype(np.uint8)
         if cv2.morphologyEx(alone, cv2.MORPH_OPEN, shape).sum() < .06 * alone.sum():
             lines = line.paper, line.ink, line.other
-    for turn in range(3):
+    for turn in range(3 if lines is None else 1):   # A thin stamp is told from the text already
         way = behind - here()
         reach = np.maximum((way ** 2).sum(2), .2 * contrast ** 2)
         alpha = ((behind - pixels) * way).sum(2) / reach
@@ -1104,9 +1104,10 @@ def _crumbs(image, mask, avoid, model):
 def background(image, model, avoid):
     """The region with all its text removed, computed once. Returns (pixels, x, y)."""
     if model.paper is None:
+        jpeg = (model.press.camera if model.press is not None else presses.study(image, avoid)).jpeg
         mask = erase_mask(model, {i: None for i in range(len(model.rows))}, image.shape)
         if not model.pictured:
-            mask = _halos(image, _crumbs(image, mask, avoid, model), avoid, presses.study(image, avoid).jpeg)
+            mask = _halos(image, _crumbs(image, mask, avoid, model), avoid, jpeg)
         ys, xs = np.nonzero(mask)
         reach = int(max(40, 2 * model.style.size))   # Room to look for clean paper
         if HOSTED:                             # Around a huge letter this would be most of the page
@@ -1116,7 +1117,7 @@ def background(image, model, avoid):
         there = slice(b, d), slice(a, c)
         others = {i: r.line for i, r in enumerate(model.rows) if r.line.other is not None}
         if model.pictured:
-            filled = _behind(image[there], mask[there], avoid[there], model, presses.study(image, avoid).jpeg)
+            filled = _behind(image[there], mask[there], avoid[there], model, jpeg)
         elif others:
             filled = _under(image[there], model, others, mask[there], avoid[there], (a, b))
         else:
@@ -1225,7 +1226,7 @@ def _filled(crop, hole, blocked, lines, grain=True):
     text, stamp = typo.unmix(crop.astype(np.float32) - paper, ink - paper, other)
     marks = cv2.dilate(((stamp > .15) & ~blocked).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
     stamp = np.where(blocked | (stamp < .12) | (text > stamp), 0, stamp).astype(np.float32)
-    clean = inpaint.bridged(crop, hole, blocked | marks, grain)
+    clean = inpaint.bridged(crop, hole, blocked | marks, grain, 4)     # Plain paper: any way will do
     # The soft rim of a letter hides the stamp too, though it is not erased.
     rim = (cv2.dilate(hole.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0) & (text > .15) & (text > .5 * stamp)
     hidden = hole | rim
@@ -1736,7 +1737,26 @@ def printing(image, model, avoid):
     """Print the region's own words again and adjust the press until they look like the page."""
     if model.press is not None:
         return model.press
-    press = model.press = presses.Press(camera=presses.study(image, avoid))
+    camera = presses.study(image, avoid)
+    # Other lines of the page in the same type and colours were printed the same way.
+    face = model.rows[0].words[0].face.id if model.rows and model.rows[0].words else None
+    look = np.float32([*_rgb(model.style.color), *_usual_paper(model, avoid, image),    # Less than 5 apart is alike
+                       200 * np.log(max(model.style.size, 1)), 30 * model.finish.blur, 60 * model.finish.gain])
+    alike = not model.pictured and face is not None
+    if alike:
+        for page, font, other, press in presses.known:
+            if page is camera and font == face and np.abs(other - look).max() < 5:
+                model.press = replace(press)
+                return model.press
+    press = _measured_press(image, model, avoid, camera)
+    if alike and not press.cells:
+        presses.known.append((camera, face, look, replace(press)))
+        del presses.known[:-24]
+    return press
+
+
+def _measured_press(image, model, avoid, camera):
+    press = model.press = presses.Press(camera=camera)
     if model.pictured:                         # Measured as if it stood on plain paper
         rows = [replace(r, ground=None) for r in model.rows]
         plain = replace(model, rows=rows, paper=None, press=press, collect=None)
