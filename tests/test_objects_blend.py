@@ -34,7 +34,7 @@ LIMITS = dict(newspaper=(5.5, 3.5, .8, 1.3), magazine=(2, 1.5, .8, 1.3), matte=(
               copied=(5.5, 3.2, .7, 1.7), coarse=(5.5, 3.3, .7, 2), fine=(6.5, 2.6, .6, 1.3), moon=(5, 3.8, .7, 1.4),
               night=(2, 1.5, .4, 1.3), nightnews=(4.2, 2, .4, 1.3),
               veryfine=(4.5, 2, .6, 1.7), neutral=(4.2, 1.8, .7, 1.3),
-              leaflet=(1.5, 2, .7, 1.4), paleold=(2.5, 2.5, .8, 1.3))
+              leaflet=(1.5, 2, .7, 1.4), dimphone=(4.2, 3, .8, 1.3), slanted=(5.5, 3.3, .8, 1.3), paleold=(2.5, 2.5, .8, 1.3))
 
 
 @pytest.mark.parametrize("name", LIMITS)
@@ -180,6 +180,32 @@ def test_a_rule_nearby_is_never_erased(pages, gap):
     _, _, (_, shown), _ = swap(shot, new)
     assert np.abs(shown.astype(int) - shot.image)[rule].max() < 12
     assert measure(shown, ideal.image, shot.where)["edge"] <= LIMITS["newspaper"][1]  # Clean paper before it
+
+
+def test_colour_noise_of_a_dim_photo_is_kept(pages):
+    shot, ideal, new = printed.pair("dimphone")
+    _, _, (_, shown), _ = swap(shot, new)
+    middle = inside(shown.shape, shot.where, -20)
+
+    def tinted(image):                         # Colour that changes from pixel to pixel
+        fine = image.astype(np.float32) - cv2.GaussianBlur(image.astype(np.float32), (0, 0), 3)
+        return np.abs(fine - (fine @ blend.LUMA)[..., None])[middle].mean()
+    assert .75 < tinted(shown) / tinted(ideal.image) < 1.25
+
+
+def test_dark_grey_pictures_do_not_make_the_ink_hazy():
+    old = 30 + printed.scenes.dusk(1020, 560) * .88
+    shot = printed.slanted(old.astype(np.uint8))
+    q = np.float32(shot.where)
+    assert blend.study(shot.image, q, place.outline(shot.image, q)).black.max() < 29  # Printed with 22
+
+
+def test_a_sharpened_scan_keeps_its_halo(pages):
+    """The bright line that sharpening left goes with the old picture, and comes back with the new one."""
+    shot, ideal, new = printed.pair("slanted")
+    _, _, (_, shown), _ = swap(shot, new)
+    band = inside(shown.shape, shot.where, 6) & ~inside(shown.shape, shot.where, 0)
+    assert np.abs(shown.astype(float) - ideal.image)[band].mean() < 5.5
 
 
 def test_no_trace_of_the_old_border(pages):
